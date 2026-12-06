@@ -6750,6 +6750,98 @@ class TestEventsSendInvite:
 
 
 @pytest.mark.django_db
+class TestConfigKeyRotation:
+    """CONFIG_ENCRYPTION_KEY rotation: previous-key fallback, the
+    rotate_config_encryption command, and its --check gate."""
+
+    OLD = "Wn1B-jL_-1uDuv6V4iH5b4n_NunIp1Vt7lkM2Yp9JEM="  # settings_test key (not secret)
+
+    def _manager(self, name="rot"):
+        return Manager.objects.create(
+            username=name, display_name=name.title(),
+            password_hash="h", email=f"{name}@example.com",
+        )
+
+    def _new_key(self):
+        from cryptography.fernet import Fernet
+        return Fernet.generate_key().decode()
+
+    def _switch(self, monkeypatch, new, previous=None):
+        monkeypatch.setenv("CONFIG_ENCRYPTION_KEY", new)
+        if previous:
+            monkeypatch.setenv("CONFIG_ENCRYPTION_KEY_PREVIOUS", previous)
+        else:
+            monkeypatch.delenv("CONFIG_ENCRYPTION_KEY_PREVIOUS", raising=False)
+
+    def test_previous_key_decrypts_and_new_values_use_current_key(self, monkeypatch):
+        from core.services.encryption import (
+            decrypt_value, encrypt_value, opens_with_current_key,
+        )
+        self._switch(monkeypatch, self.OLD)
+        old_cipher = encrypt_value("imap-app-password")
+        new = self._new_key()
+        self._switch(monkeypatch, new, previous=self.OLD)
+        assert decrypt_value(old_cipher) == "imap-app-password"
+        assert not opens_with_current_key(old_cipher)
+        assert opens_with_current_key(encrypt_value("fresh"))
+
+    def test_rotate_then_check_then_drop_previous(self, monkeypatch):
+        from django.core.management import call_command
+        from core.models import Config
+        from core.services.config import get_config, set_config
+
+        m = self._manager()
+        self._switch(monkeypatch, self.OLD)
+        set_config("smtp_password", m.id, "smtp-secret")
+        set_config("anthropic_api_key", m.id, "sk-ant-test-rotate")
+        set_config("digest_day", m.id, "monday")  # plaintext, not sensitive
+        plain_before = Config.objects.get(manager_id=m.id, key="digest_day").value
+
+        new = self._new_key()
+        self._switch(monkeypatch, new, previous=self.OLD)
+        from django.core.management.base import CommandError
+        with pytest.raises(CommandError):
+            call_command("rotate_config_encryption", "--check")
+        call_command("rotate_config_encryption")
+        call_command("rotate_config_encryption", "--check")
+
+        self._switch(monkeypatch, new)  # previous key removed
+        assert get_config("smtp_password", m.id) == "smtp-secret"
+        assert get_config("anthropic_api_key", m.id) == "sk-ant-test-rotate"
+        assert Config.objects.get(manager_id=m.id, key="digest_day").value == plain_before
+
+    def test_unopenable_value_rolls_back_everything(self, monkeypatch):
+        from django.core.management import call_command
+        from core.models import Config
+        from core.services.config import set_config
+
+        m = self._manager("rot2")
+        self._switch(monkeypatch, self.OLD)
+        set_config("smtp_password", m.id, "smtp-secret")
+        good_before = Config.objects.get(manager_id=m.id, key="smtp_password").value
+        Config.objects.create(manager_id=m.id, key="inbox_imap_password", value="enc:garbage")
+
+        self._switch(monkeypatch, self._new_key(), previous=self.OLD)
+        from django.core.management.base import CommandError
+        with pytest.raises(CommandError):
+            call_command("rotate_config_encryption")
+        assert Config.objects.get(manager_id=m.id, key="smtp_password").value == good_before
+
+    def test_command_output_never_contains_plaintext(self, monkeypatch, capsys):
+        from django.core.management import call_command
+        from core.services.config import set_config
+
+        m = self._manager("rot3")
+        self._switch(monkeypatch, self.OLD)
+        set_config("smtp_password", m.id, "plaintext-canary-7731")
+        self._switch(monkeypatch, self._new_key(), previous=self.OLD)
+        call_command("rotate_config_encryption")
+        call_command("rotate_config_encryption", "--check")
+        out = capsys.readouterr()
+        assert "plaintext-canary-7731" not in out.out + out.err
+
+
+@pytest.mark.django_db
 class TestGetConfigFailLoud:
     """PR-1 review finding: a rotated/missing CONFIG_ENCRYPTION_KEY must
     be LOUD (ERROR log), not indistinguishable from 'never configured'.
