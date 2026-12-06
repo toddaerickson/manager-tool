@@ -79,6 +79,16 @@ tenant data — keep the decrypted file somewhere you trust and delete it after.
 > `settings.py` in prod mode, so it exited 1 before dumping anything —
 > `scripts/validate_render_blueprint.py` now checks that for every service.
 
+### A restore needs the encryption key that was live on the dump's date
+
+Sensitive `Config` values (each manager's Anthropic key, SMTP and IMAP
+passwords, Google client secret) are stored Fernet-encrypted under
+`CONFIG_ENCRYPTION_KEY`. A dump taken before a key rotation holds them under
+the *old* key, so keep every retired key, labelled with the date it was
+retired, until the last dump made under it ages out (30 days). Without it a
+restore comes back with those settings unreadable: `get_config` logs
+"failed to decrypt" and the manager has to re-enter them.
+
 ## Layer 3 — Manual in-app exports
 
 For an always-available copy you control, the app offers user-triggered exports:
@@ -145,4 +155,34 @@ What the script does:
 > Because this script can't be exercised against live accounts in CI (no API keys),
 > always run `--dry-run` first and confirm the planned calls look right. If Neon
 > changes an API shape, the script prints the raw error so you can adjust the affected call.
+
+## Rotating `CONFIG_ENCRYPTION_KEY`
+
+All four Render services (the web service and the three crons) read the key,
+and must hold the same value. No downtime: during the rotation the app opens
+values encrypted with either key.
+
+1. Generate a new key: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+   Store it in the password manager before anything else, and copy the
+   current value there too, labelled as retired with today's date.
+2. On **every** service: set `CONFIG_ENCRYPTION_KEY_PREVIOUS` to the current
+   key, then `CONFIG_ENCRYPTION_KEY` to the new one. Save; the web service
+   redeploys, crons pick it up on their next run.
+3. Render shell on `manager-tool-django`:
+   `python manage.py rotate_config_encryption` (re-encrypts; prints a count,
+   never a value), then `python manage.py rotate_config_encryption --check`.
+   `--check` must print `OK`. It uses the new key alone.
+4. Remove `CONFIG_ENCRYPTION_KEY_PREVIOUS` from every service.
+5. Keep the retired key for 30 days, for restoring older dumps (above).
+
+A failed rotation changes nothing (one transaction). If `--check` fails, keep
+`CONFIG_ENCRYPTION_KEY_PREVIOUS` set and rerun step 3.
+
+## Rotating `DJANGO_SECRET_KEY`
+
+Set the same new value on all four services. Every manager is signed out, and
+any password-reset or email-confirmation link already sent stops working. The
+app signs nothing else, so nothing stored depends on it. Don't use
+`SECRET_KEY_FALLBACKS` when the old key may have leaked: it would keep
+accepting cookies and links signed with the old key.
 
