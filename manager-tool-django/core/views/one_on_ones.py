@@ -6,9 +6,10 @@ from datetime import date
 
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError
-from django.db.models import Q
-from django.http import Http404, HttpResponse
+from django.db.models import Prefetch, Q, prefetch_related_objects
+from django.http import Http404, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.vary import vary_on_headers
@@ -53,6 +54,35 @@ def _history_cursor(value: str) -> int:
     return cursor
 
 
+def _history_query(request) -> QueryDict:
+    """Keep the meeting filters and view without carrying pagination or arbitrary URLs."""
+    query = QueryDict(mutable=True)
+    for name in ("member", "q", "tag"):
+        value = request.GET.get(name)
+        if value:
+            query[name] = value
+    if request.GET.get("view") == "expanded":
+        query["view"] = "expanded"
+    return query
+
+
+def _meeting_commitments(manager_id, meetings):
+    prefetch_related_objects(
+        meetings,
+        Prefetch(
+            "actionitem_set",
+            queryset=ActionItem.objects.active_for_manager(manager_id).order_by("due_date", "pk"),
+            to_attr="personal_commitments",
+        ),
+        Prefetch(
+            "delegations",
+            queryset=Delegation.objects.for_manager(manager_id)
+            .select_related("team_member").order_by("check_in_date", "pk"),
+            to_attr="delegated_commitments",
+        ),
+    )
+
+
 # ============================================================
 # One-on-One Meetings — 10/10/10 structured meeting recorder
 # ============================================================
@@ -69,7 +99,8 @@ def one_on_ones_list(request):
     search_query = request.GET.get("q", "").strip()
     tag_query = request.GET.get("tag", "").strip().lower()
     today_iso = date.today().isoformat()
-    expanded = request.GET.get("view") == "expanded"
+    history_query = _history_query(request)
+    expanded = history_query.get("view") == "expanded"
 
     sessions = OneOnOneSession.objects.for_manager(mid).select_related(
         "team_member", "event",
@@ -101,14 +132,26 @@ def one_on_ones_list(request):
                 Q(session_date__lt=cursor.session_date)
                 | Q(session_date=cursor.session_date, pk__lt=cursor.pk)
             )
+        elif focus := request.GET.get("focus"):
+            try:
+                target = history.filter(pk=_history_cursor(focus)).first()
+            except Http404:
+                target = None
+            if target:
+                history = history.filter(
+                    Q(session_date__lt=target.session_date)
+                    | Q(session_date=target.session_date, pk__lte=target.pk)
+                )
         batch = list(history[:_HISTORY_BATCH_SIZE + 1])
         completed = batch[:_HISTORY_BATCH_SIZE]
+        _meeting_commitments(mid, completed)
         if len(batch) > _HISTORY_BATCH_SIZE:
             next_before = completed[-1].pk
         if request.htmx and request.htmx.target == "meeting-older":
             return render(request, "_partials/meeting_history_batch.html", {
                 "completed": completed,
                 "next_before": next_before,
+                "history_query": history_query,
             })
 
     members = TeamMember.objects.active_for_manager(mid).order_by("name")
@@ -136,6 +179,7 @@ def one_on_ones_list(request):
         "drafts": drafts,
         "completed": completed,
         "expanded": expanded,
+        "history_query": history_query,
         "next_before": next_before,
         "form": form,
         "members": members,
@@ -224,10 +268,17 @@ def one_on_ones_detail(request, session_id: int):
             )
 
     context = get_member_context(manager.id, session.team_member)
-    action_items = ActionItem.objects.active_for_manager(manager.id).filter(
-        one_on_one_session=session,
-    ).order_by("-created_at")
-    action_form = MeetingActionItemForm()
+    _meeting_commitments(manager.id, [session])
+    history_query = _history_query(request)
+    back_query = history_query.copy()
+    anchor = f"meeting-row-{session.pk}"
+    if session.status == "completed" and back_query.get("view") == "expanded":
+        back_query["focus"] = session.pk
+        anchor = f"meeting-history-{session.pk}"
+    back_url = reverse("meetings")
+    if back_query:
+        back_url += "?" + back_query.urlencode()
+    back_url += f"#{anchor}"
 
     # Prep mode: a draft agenda built from this direct's open delegations
     # and carried-over action items, so "Your Agenda" starts as a checklist
@@ -249,8 +300,9 @@ def one_on_ones_detail(request, session_id: int):
     return render(request, "meetings_detail.html", {
         "session": session,
         "form": form,
-        "action_items": action_items,
-        "action_form": action_form,
+        "back_url": back_url,
+        "history_query": history_query,
+        "action_form": MeetingActionItemForm(),
         "prep_agenda": prep_agenda,
         "prep_count": len(prep_lines),
         "prep_brief_state": _prep_brief_state(session),
@@ -344,7 +396,11 @@ def one_on_ones_complete(request, session_id: int):
     session.save(update_fields=["status", "updated_at"])
     log_mutation(manager.id, "update", "OneOnOneSession", session.id,
                  f"Status: {old_status} → {session.status}")
-    return redirect("meetings-detail", session_id=session.id)
+    detail_url = reverse("meetings-detail", args=[session.pk])
+    history_query = _history_query(request)
+    if history_query:
+        detail_url += "?" + history_query.urlencode()
+    return redirect(detail_url)
 
 
 @login_required
@@ -386,6 +442,7 @@ def one_on_ones_add_action(request, session_id: int):
             delegation = Delegation.objects.create(
                 manager_id=manager.id,
                 team_member=session.team_member,
+                one_on_one_session=session,
                 task=description,
                 autonomy_level="guided",
                 check_in_date=due.isoformat() if due else None,
@@ -410,22 +467,10 @@ def one_on_ones_add_action(request, session_id: int):
             log_mutation(manager.id, "create", "ActionItem", item.id,
                          f"Action from meeting: {description[:60]}")
 
-    action_items = ActionItem.objects.active_for_manager(manager.id).filter(
-        one_on_one_session=session,
-    ).order_by("-created_at")
-    open_delegations = []
-    if session.team_member_id:
-        open_delegations = (
-            Delegation.objects.for_manager(manager.id)
-            .filter(team_member=session.team_member, status="active")
-            .order_by("check_in_date", "id")
-        )
-    action_form = MeetingActionItemForm()
+    _meeting_commitments(manager.id, [session])
     return render(request, "_partials/meeting_action_items.html", {
         "session": session,
-        "action_items": action_items,
-        "open_delegations": open_delegations,
-        "action_form": action_form,
+        "action_form": MeetingActionItemForm(),
     })
 
 

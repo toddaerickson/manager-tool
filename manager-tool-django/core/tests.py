@@ -4812,6 +4812,91 @@ class TestOneOnOneSessions:
         assert client.get("/meetings/", {"view": "expanded", "before": private.pk}).status_code == 404
         assert client.get("/meetings/", {"view": "expanded", "before": "bad"}).status_code == 404
 
+    def test_back_to_filtered_history_includes_meeting_from_older_batch(self, client):
+        manager, member = self._setup(client)
+        meetings = [
+            OneOnOneSession.objects.create(
+                manager=manager, team_member=member, session_date=f"2026-05-{day:02}",
+                status="completed", direct_notes="Review & plan", tags="training",
+            )
+            for day in range(1, 13)
+        ]
+        params = {"view": "expanded", "member": member.pk, "q": "Review & plan", "tag": "training"}
+        first = client.get("/meetings/", params)
+        earlier = client.get("/meetings/", {**params, "before": first.context["next_before"]})
+        entry = meetings[1]
+        encoded = earlier.context["history_query"].urlencode()
+        detail_url = f"/meetings/{entry.pk}/?{encoded}"
+        assert detail_url.replace("&", "&amp;").encode() in earlier.content
+
+        detail = client.get(detail_url)
+        back = detail.context["back_url"]
+        assert back.endswith(f"&focus={entry.pk}#meeting-history-{entry.pk}")
+        returned = client.get(back)
+        assert returned.context["completed"][0] == entry
+        assert returned.context["history_query"] == earlier.context["history_query"]
+
+        reopen = client.post(f"/meetings/{entry.pk}/complete/?{encoded}", follow=True)
+        assert reopen.redirect_chain[0][0] == detail_url
+        draft_back = reopen.context["back_url"]
+        assert draft_back.endswith(f"#meeting-row-{entry.pk}")
+        assert f'id="meeting-row-{entry.pk}"'.encode() in client.get(draft_back).content
+
+    def test_commitments_show_only_records_linked_to_the_meeting_and_manager(self, client):
+        manager, member = self._setup(client)
+        meeting = OneOnOneSession.objects.create(
+            manager=manager, team_member=member, session_date="2026-05-10", status="completed",
+        )
+        older = OneOnOneSession.objects.create(
+            manager=manager, team_member=member, session_date="2026-05-01", status="completed",
+        )
+        action_url = f"/meetings/{meeting.pk}/action/"
+        client.post(action_url, {"description": "Prepare agenda", "due_date": "2026-05-15"})
+        response = client.post(action_url, {
+            "owner": "delegate", "description": "Review deck", "due_date": "2026-05-16",
+        })
+        delegated = Delegation.objects.for_manager(manager.pk).get(task="Review deck")
+        assert delegated.one_on_one_session_id == meeting.pk
+        assert b"Check in 2026-05-16" in response.content
+        item = ActionItem.objects.for_manager(manager.pk).get(description="Prepare agenda")
+        item.status = "in_progress"
+        item.save(update_fields=["status"])
+        delegated.status = "completed"
+        delegated.save(update_fields=["status"])
+        Delegation.objects.create(
+            manager_id=manager.pk, team_member=member, task="Unlinked old work",
+            status="active", notes="Captured in 1:1",
+        )
+        cross_tenant = Manager.objects.create(username="foreign-commitment", display_name="Other")
+        Delegation.objects.create(
+            manager_id=cross_tenant.pk, one_on_one_session=meeting, task="Foreign work", status="active",
+        )
+        body = client.get("/meetings/?view=expanded").content.decode()
+        current, previous = body.split(f'id="meeting-history-{older.pk}"')
+        assert "Prepare agenda" in current and "You · In progress" in current
+        assert "Due 2026-05-15" in current
+        assert "Review deck" in current and f"{member.name} · Completed" in current
+        assert "Review deck" not in previous and "Prepare agenda" not in previous
+        assert "Unlinked old work" not in body and "Foreign work" not in body
+
+    def test_delegating_a_personal_commitment_preserves_its_meeting_link(self, client):
+        manager, member = self._setup(client)
+        meeting = OneOnOneSession.objects.create(
+            manager=manager, team_member=member, session_date="2026-05-10", status="completed",
+        )
+        item = ActionItem.objects.create(
+            manager_id=manager.pk, one_on_one_session=meeting, description="Write brief",
+            status="pending",
+        )
+        response = client.post(f"/todos/{item.pk}/delegate/", {"team_member_id": member.pk})
+        assert response.status_code == 200
+        delegation = Delegation.objects.for_manager(manager.pk).get(task="Write brief")
+        assert delegation.one_on_one_session_id == meeting.pk
+        assert not ActionItem.objects.filter(pk=item.pk).exists()
+        assert client.delete(f"/meetings/{meeting.pk}/delete/").status_code == 200
+        delegation.refresh_from_db()
+        assert delegation.one_on_one_session_id is None
+
     def test_add_action_item(self, client):
         m, tm = self._setup(client)
         session = OneOnOneSession.objects.create(

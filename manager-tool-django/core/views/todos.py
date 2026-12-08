@@ -345,6 +345,7 @@ def todos_delegate(request, todo_id: int):
         d = Delegation.objects.create(
             manager_id=manager.id,
             team_member=member,
+            one_on_one_session_id=t.one_on_one_session_id,
             task=t.description,
             autonomy_level="guided",
             check_in_date=t.due_date,
