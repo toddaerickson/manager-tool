@@ -6,10 +6,12 @@ from datetime import date
 
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError
-from django.http import HttpResponse
+from django.db.models import Q
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
+from django.views.decorators.vary import vary_on_headers
 
 from core.forms import MeetingActionItemForm, OneOnOneSessionForm
 from core.models import ActionItem, Delegation, OneOnOneSession, TeamMember
@@ -21,6 +23,8 @@ from core.views._common import (
 )
 
 logger = logging.getLogger(__name__)
+
+_HISTORY_BATCH_SIZE = 10
 
 
 def _all_meeting_tags_for_manager(mid: int) -> list[str]:
@@ -39,12 +43,23 @@ def _all_meeting_tags_for_manager(mid: int) -> list[str]:
     return sorted(bag)
 
 
+def _history_cursor(value: str) -> int:
+    try:
+        cursor = int(value)
+    except ValueError as exc:
+        raise Http404 from exc
+    if not 0 < cursor <= 2**63 - 1:
+        raise Http404
+    return cursor
+
+
 # ============================================================
 # One-on-One Meetings — 10/10/10 structured meeting recorder
 # ============================================================
 
 
 @login_required
+@vary_on_headers("HX-Request", "HX-Target")
 def one_on_ones_list(request):
     manager, err = _require_manager(request)
     if err:
@@ -54,6 +69,7 @@ def one_on_ones_list(request):
     search_query = request.GET.get("q", "").strip()
     tag_query = request.GET.get("tag", "").strip().lower()
     today_iso = date.today().isoformat()
+    expanded = request.GET.get("view") == "expanded"
 
     sessions = OneOnOneSession.objects.for_manager(mid).select_related(
         "team_member", "event",
@@ -61,7 +77,6 @@ def one_on_ones_list(request):
     if member_id:
         sessions = sessions.filter(team_member_id=member_id)
     if search_query:
-        from django.db.models import Q
         sessions = sessions.filter(
             Q(direct_notes__icontains=search_query)
             | Q(manager_notes__icontains=search_query)
@@ -76,7 +91,25 @@ def one_on_ones_list(request):
 
     # Draft sessions first, then by date descending
     drafts = sessions.filter(status="draft").order_by("-session_date")
-    completed = sessions.filter(status="completed").order_by("-session_date")[:50]
+    history = sessions.filter(status="completed").order_by("-session_date", "-pk")
+    completed = history[:50]
+    next_before = None
+    if expanded:
+        if "before" in request.GET:
+            cursor = get_object_or_404(history, pk=_history_cursor(request.GET["before"]))
+            history = history.filter(
+                Q(session_date__lt=cursor.session_date)
+                | Q(session_date=cursor.session_date, pk__lt=cursor.pk)
+            )
+        batch = list(history[:_HISTORY_BATCH_SIZE + 1])
+        completed = batch[:_HISTORY_BATCH_SIZE]
+        if len(batch) > _HISTORY_BATCH_SIZE:
+            next_before = completed[-1].pk
+        if request.htmx and request.htmx.target == "meeting-older":
+            return render(request, "_partials/meeting_history_batch.html", {
+                "completed": completed,
+                "next_before": next_before,
+            })
 
     members = TeamMember.objects.active_for_manager(mid).order_by("name")
 
@@ -102,6 +135,8 @@ def one_on_ones_list(request):
     return render(request, "meetings.html", {
         "drafts": drafts,
         "completed": completed,
+        "expanded": expanded,
+        "next_before": next_before,
         "form": form,
         "members": members,
         "selected_member": member_id,
