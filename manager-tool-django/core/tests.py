@@ -4749,6 +4749,69 @@ class TestOneOnOneSessions:
         assert resp.status_code == 200
         assert OneOnOneSession.objects.for_manager(m.id).count() == 0
 
+    def test_expanded_history_shows_full_filtered_completed_notes(self, client):
+        manager, member = self._setup(client)
+        meeting = OneOnOneSession.objects.create(
+            manager=manager, team_member=member, session_date="2026-05-10",
+            status="completed", tags="training",
+            direct_notes="Search & review\n" + "A" * 100 + " end of agenda",
+            manager_notes="Manager notes <keep as text>",
+            followup_notes="Next coaching goal",
+        )
+        OneOnOneSession.objects.create(
+            manager=manager, team_member=member, session_date="2026-05-11",
+            status="draft", tags="training", direct_notes="Search & review",
+            manager_notes="Draft-only manager notes",
+        )
+        other_member = TeamMember.objects.create(manager_id=manager.id, name="Other direct")
+        OneOnOneSession.objects.create(
+            manager=manager, team_member=other_member, session_date="2026-05-10",
+            status="completed", tags="training", direct_notes="Search & review",
+            manager_notes="Other direct's notes",
+        )
+        filters = {"member": member.pk, "q": "Search & review", "tag": "training"}
+        compact = client.get("/meetings/", filters).content.decode()
+        assert "end of agenda" not in compact
+        expanded = client.get("/meetings/", {**filters, "view": "expanded"}).content.decode()
+        assert f'id="meeting-history-{meeting.pk}"' in expanded
+        assert "Search &amp; review\n" + "A" * 100 + " end of agenda" in expanded
+        assert "Manager notes &lt;keep as text&gt;" in expanded
+        assert "Next coaching goal" in expanded
+        assert "In progress" in expanded
+        assert "Draft-only manager notes" not in expanded
+        assert "Other direct's notes" not in expanded
+        assert f'member={member.pk}&amp;q=Search+%26+review&amp;tag=training#completed-meetings' in expanded
+
+    def test_expanded_history_loads_older_batches_through_same_date_ties(self, client):
+        manager, _ = self._setup(client)
+        meetings = []
+        for index in range(12):
+            member = TeamMember.objects.create(manager_id=manager.id, name=f"Direct {index}")
+            meetings.append(OneOnOneSession.objects.create(
+                manager=manager, team_member=member, session_date="2026-05-10",
+                status="completed", direct_notes=f"History test notes {index}",
+            ))
+        other = Manager.objects.create(username="other-history", display_name="Other")
+        other_member = TeamMember.objects.create(manager_id=other.pk, name="Private direct")
+        private = OneOnOneSession.objects.create(
+            manager=other, team_member=other_member, session_date="2026-05-09",
+            status="completed", direct_notes="Private meeting text",
+        )
+        first = client.get("/meetings/", {"view": "expanded", "q": "History test notes"})
+        assert list(first.context["completed"]) == list(reversed(meetings[2:]))
+        assert first.context["next_before"] == meetings[2].pk
+        params = {"view": "expanded", "q": "History test notes", "before": meetings[2].pk}
+        fragment = client.get("/meetings/", params, HTTP_HX_REQUEST="true", HTTP_HX_TARGET="meeting-older")
+        assert fragment.status_code == 200
+        assert "<!doctype" not in fragment.content.decode().lower()
+        assert list(fragment.context["completed"]) == list(reversed(meetings[:2]))
+        assert fragment.context["next_before"] is None
+        fallback = client.get("/meetings/", params)
+        assert list(fallback.context["completed"]) == list(reversed(meetings[:2]))
+        assert b"Private meeting text" not in fallback.content
+        assert client.get("/meetings/", {"view": "expanded", "before": private.pk}).status_code == 404
+        assert client.get("/meetings/", {"view": "expanded", "before": "bad"}).status_code == 404
+
     def test_add_action_item(self, client):
         m, tm = self._setup(client)
         session = OneOnOneSession.objects.create(
@@ -5072,7 +5135,7 @@ class TestOneOnOneSessionTagsCrossTenant:
         body = client.get("/meetings/?tag=secret-tag").content.decode()
         assert "secret cross-tenant string" not in body
         # The cross-tenant tag must not appear in Todd's chip strip either.
-        assert "?tag=secret-tag" not in body
+        assert ">secret-tag</a>" not in body
 
 
 # ============================================================

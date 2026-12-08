@@ -197,7 +197,11 @@
       {# Last 4 meetings #}
       {% if last_4_meetings %}
       <div class="bg-white border border-slate-200 rounded-md p-4">
-        <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Recent meetings</div>
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Recent meetings</div>
+          <a href="{% url 'meetings' %}?member={{ session.team_member_id }}&amp;view=expanded#completed-meetings"
+             class="text-sm text-accent-700 underline">Read history</a>
+        </div>
         <div class="space-y-2">
           {% for m in last_4_meetings %}
           <a href="{% url 'meetings-detail' m.id %}" class="block text-sm hover:bg-slate-50 rounded px-1 py-1 -mx-1">

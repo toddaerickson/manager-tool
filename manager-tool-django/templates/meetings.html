@@ -45,11 +45,12 @@
     <input type="search" name="q" value="{{ search_query|default:'' }}"
            placeholder="Search notes…"
            class="text-base sm:text-sm border border-slate-300 rounded px-2 py-1 w-56">
+    {% if expanded %}<input type="hidden" name="view" value="expanded">{% endif %}
     {% if selected_tag %}<input type="hidden" name="tag" value="{{ selected_tag }}">{% endif %}
     <button type="submit"
             class="text-sm bg-accent-700 text-white rounded px-3 py-1 hover:bg-accent-800">Search</button>
     {% if search_query or selected_member or selected_tag %}
-      <a href="{% url 'meetings' %}" class="text-xs text-slate-500 hover:text-slate-700">clear</a>
+      <a href="{% url 'meetings' %}{% querystring member=None q=None tag=None before=None %}#completed-meetings" class="text-xs text-slate-500 hover:text-slate-700">clear</a>
     {% endif %}
   </form>
 
@@ -59,16 +60,16 @@
     <span class="text-xs uppercase tracking-wider text-slate-500 mr-1">Tags:</span>
     {% for t in all_tags %}
       {% if t == selected_tag %}
-        <a href="?{% if selected_member %}member={{ selected_member }}&amp;{% endif %}{% if search_query %}q={{ search_query }}&amp;{% endif %}"
+        <a href="{% url 'meetings' %}{% querystring tag=None before=None %}"
            class="text-xs px-2 py-0.5 rounded-full bg-accent-700 text-white">{{ t }} ×</a>
       {% else %}
-        <a href="?tag={{ t }}{% if selected_member %}&amp;member={{ selected_member }}{% endif %}{% if search_query %}&amp;q={{ search_query }}{% endif %}"
+        <a href="{% url 'meetings' %}{% querystring tag=t before=None %}"
            class="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200">{{ t }}</a>
       {% endif %}
     {% endfor %}
     {% if selected_tag and selected_tag not in all_tags %}
       {# selected_tag was filtered to but is no longer used by any session — show it as active anyway #}
-      <a href="?{% if selected_member %}member={{ selected_member }}&amp;{% endif %}{% if search_query %}q={{ search_query }}&amp;{% endif %}"
+      <a href="{% url 'meetings' %}{% querystring tag=None before=None %}"
          class="text-xs px-2 py-0.5 rounded-full bg-accent-700 text-white">{{ selected_tag }} ×</a>
     {% endif %}
   </div>
@@ -112,7 +113,7 @@
         {% if s.tags_list %}
           <div class="mt-1.5 flex flex-wrap gap-1">
             {% for t in s.tags_list %}
-              <a href="?tag={{ t }}{% if selected_member %}&amp;member={{ selected_member }}{% endif %}"
+              <a href="{% url 'meetings' %}{% querystring tag=t before=None %}"
                  class="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 hover:bg-slate-200">{{ t }}</a>
             {% endfor %}
           </div>
@@ -124,9 +125,23 @@
   {% endif %}
 
   {# ── Completed meetings ── #}
-  {% if completed %}
-  <div>
-    {% if drafts %}<div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2 mt-4">Completed</div>{% endif %}
+  <section id="completed-meetings" aria-labelledby="completed-meetings-heading">
+    <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <h2 id="completed-meetings-heading" class="text-sm font-semibold">Completed meetings</h2>
+      <nav aria-label="Completed meeting view" class="inline-flex gap-1 rounded border border-slate-200 bg-white">
+        <a href="{% url 'meetings' %}{% querystring view=None before=None %}#completed-meetings"
+           {% if not expanded %}aria-current="page"{% endif %}
+           class="inline-flex items-center min-h-11 sm:min-h-8 px-3 text-sm rounded {% if not expanded %}bg-accent-700 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">List</a>
+        <a href="{% url 'meetings' %}{% querystring view='expanded' before=None %}#completed-meetings"
+           {% if expanded %}aria-current="page"{% endif %}
+           class="inline-flex items-center min-h-11 sm:min-h-8 px-3 text-sm rounded {% if expanded %}bg-accent-700 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">Expanded</a>
+      </nav>
+    </div>
+    {% if expanded %}
+    <div id="meeting-stream" class="space-y-4" hx-history="false">
+      {% include "_partials/meeting_history_batch.html" %}
+    </div>
+    {% elif completed %}
     <div class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
       {% for s in completed %}
       <div id="meeting-row-{{ s.id }}" class="px-3 py-1.5 hover:bg-slate-50">
@@ -153,7 +168,7 @@
         {% if s.tags_list %}
           <div class="mt-1.5 flex flex-wrap gap-1">
             {% for t in s.tags_list %}
-              <a href="?tag={{ t }}{% if selected_member %}&amp;member={{ selected_member }}{% endif %}"
+              <a href="{% url 'meetings' %}{% querystring tag=t before=None %}"
                  class="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 hover:bg-slate-200">{{ t }}</a>
             {% endfor %}
           </div>
@@ -161,11 +176,10 @@
       </div>
       {% endfor %}
     </div>
-  </div>
-  {% endif %}
-
-  {% if not drafts and not completed %}
-  <p class="text-sm text-slate-500">No meetings yet. Start one above.</p>
-  {% endif %}
+    {% endif %}
+    {% if not completed %}
+    <p class="text-sm text-slate-500">No completed meetings{% if search_query or selected_tag or selected_member %} match these filters{% endif %}.</p>
+    {% endif %}
+  </section>
 </div>
 {% endblock %}
