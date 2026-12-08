@@ -1,26 +1,7 @@
-<div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Action items</div>
-
-{% if action_items %}
-<ul class="space-y-2 mb-4">
-  {% for a in action_items %}
-  <li class="flex items-center justify-between text-sm">
-    <span class="text-slate-700">{{ a.description }}</span>
-    <span class="text-xs text-slate-500 ml-2 shrink-0">{% if a.due_date %}due {{ a.due_date }}{% endif %}</span>
-  </li>
-  {% endfor %}
-</ul>
-{% endif %}
-
-{% if open_delegations %}
-<div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1 mt-2">Delegated to {{ session.team_member.name }}</div>
-<ul class="space-y-1.5 mb-4">
-  {% for d in open_delegations %}
-  <li class="flex items-center justify-between text-sm">
-    <span class="text-slate-700">{{ d.task }}</span>
-    <span class="text-xs text-slate-500 ml-2 shrink-0">{% if d.check_in_date %}due {{ d.check_in_date }}{% endif %}</span>
-  </li>
-  {% endfor %}
-</ul>
+{% if session.personal_commitments or session.delegated_commitments %}
+{% include "_partials/meeting_commitments.html" with meeting=session only %}
+{% else %}
+<div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Commitments</div>
 {% endif %}
 
 <form hx-post="{% url 'meetings-add-action' session.id %}"

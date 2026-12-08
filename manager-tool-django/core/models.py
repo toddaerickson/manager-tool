@@ -387,6 +387,10 @@ class OneOnOneSession(models.Model):
 class Delegation(models.Model):
     manager_id = models.IntegerField(blank=True, null=True, db_index=True)
     team_member = models.ForeignKey(TeamMember, models.DO_NOTHING, blank=True, null=True)
+    one_on_one_session = models.ForeignKey(
+        OneOnOneSession, models.SET_NULL, blank=True, null=True,
+        related_name="delegations",
+    )
     task = models.TextField()
     outcome_expected = models.TextField(blank=True, null=True)
     autonomy_level = models.TextField(blank=True, null=True)

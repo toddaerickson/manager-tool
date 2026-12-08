@@ -104,7 +104,7 @@ def _exercise_orm() -> None:
 
     from coaching.models import CoachSuggestion
     from core.models import (
-        ActionItem, Config, InboxItem, JournalEntry, Manager,
+        ActionItem, Config, Delegation, InboxItem, JournalEntry, Manager,
         OneOnOneSession, TeamMember,
     )
 
@@ -265,6 +265,21 @@ def _exercise_orm() -> None:
     assert ActionItem.objects.for_manager(m1.id).filter(
         one_on_one_session=session,
     ).count() == 1
+
+    _step("Delegation meeting linkage round-trips and meeting deletion retains the task")
+    origin = OneOnOneSession.objects.create(
+        manager=m1, team_member=tm1, session_date="2026-05-11", status="completed",
+    )
+    delegated = Delegation.objects.create(
+        manager_id=m1.id, team_member=tm1, one_on_one_session=origin,
+        task="Smoke linked commitment", status="active",
+    )
+    assert Delegation.objects.for_manager(m1.id).get(pk=delegated.pk).one_on_one_session_id == origin.pk
+    assert not Delegation.objects.for_manager(m2.id).filter(one_on_one_session=origin).exists()
+    origin.delete()
+    delegated.refresh_from_db()
+    assert delegated.one_on_one_session_id is None
+    delegated.delete()
 
     # Roadmap PR 8: prep_brief columns (migration 0013) round-trip on
     # real PG — the SQLite suite can't prove the ALTER TABLE applied.
