@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Remaining work, in this order (do not reorder — item 1 is an active exposure, not a task):
 
-1. **Rotate the manager password that was pasted into a chat transcript.** It was never committed, but it is compromised. On the Render shell: `python manage.py set_manager_password <email>` — a strong password is generated and printed once. Works with no mail configured; this is the break-glass path.
+1. ~~Rotate the manager password that was pasted into a chat transcript.~~ **Done 2026-12-11** by the owner through Settings → Change password (`/accounts/password/change/`), which needs no mail. For a manager who can't log in, the break-glass path is still `python manage.py set_manager_password <email>` on the Render shell.
 2. **Resend → Domains:** add the domain, publish the SPF and DKIM records, wait for verification (DNS lag — start this before anything else that isn't item 1). Confirm with `dig +short TXT resend._domainkey.<domain>` and `dig +short TXT send.<domain>`.
 3. **Render → `manager-tool-django` → Environment:** set `EMAIL_API_KEY` and `DEFAULT_FROM_EMAIL="Manager Tool <no-reply@<verified domain>>"`, then redeploy. The blueprint does not do this for you.
 4. **Prove the pipe, don't assume it.** Then grep the Render log for `EMAIL_API_KEY is not set` and `is not a usable address`; both must be absent. Smoke test: `python manage.py send_test_email <your own address>` (see the "Verifying without a verified domain" note below for the pre-verification `onboarding@resend.dev` path).

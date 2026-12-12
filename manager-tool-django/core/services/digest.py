@@ -16,6 +16,8 @@ from html import escape as h
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
+from django.db.models import F
+
 from core.models import (
     ActionItem, Decision, Delegation, Event, Manager,
 )
@@ -58,15 +60,17 @@ def generate_weekly_digest(manager_id):
     # Overdue action items
     overdue = (
         ActionItem.objects.active_for_manager(manager_id)
-        .filter(status="pending", due_date__lt=today_iso)
-        .order_by("due_date")[:10]
+        .filter(status__in=ActionItem.OPEN_STATUSES, due_date__lt=today_iso)
+        .order_by("due_date", "id")[:10]
     )
 
     # Pending action items
     pending = (
         ActionItem.objects.active_for_manager(manager_id)
-        .filter(status="pending")
-        .order_by("due_date")[:10]
+        .filter(status__in=ActionItem.OPEN_STATUSES)
+        # Explicit NULLS LAST: SQLite sorts NULL first, PG last, so the
+        # undated items used to crowd out dated ones only in tests.
+        .order_by(F("due_date").asc(nulls_last=True), "id")[:10]
     )
 
     # Overdue delegations

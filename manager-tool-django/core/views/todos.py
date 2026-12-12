@@ -1,13 +1,16 @@
 """Views: todos."""
 
 from datetime import date, timedelta
+from datetime import timezone as dt_timezone
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods
 
 from core.models import (
@@ -27,6 +30,9 @@ from core.views._common import _require_manager
 # ============================================================
 
 
+OPEN_STATUSES = ActionItem.OPEN_STATUSES
+
+
 def _show_delegated(request) -> bool:
     """The "Show Delegated?" header checkbox state. Threaded through
     every HTMX endpoint as a `?delegated=1` query param so list
@@ -43,12 +49,14 @@ def _pending_rows(manager_id: int, show_delegated: bool) -> list:
     date order — because SQL NULL ordering differs between SQLite and
     PG.
     """
-    today_iso = date.today().isoformat()
+    # localdate, not date.today(): the server clock is UTC, so after
+    # ~7pm Eastern date.today() is tomorrow and due-today rows show overdue.
+    today_iso = timezone.localdate().isoformat()
     flag_qs = "?delegated=1" if show_delegated else ""
     rows = []
     pending = (
         ActionItem.objects.active_for_manager(manager_id)
-        .filter(status="pending")
+        .filter(status__in=OPEN_STATUSES)
     )
     for t in pending:
         rows.append({
@@ -89,12 +97,44 @@ def _pending_rows(manager_id: int, show_delegated: bool) -> list:
     return rows
 
 
+def _local(dt):
+    """completed_at is TIMESTAMP (no tz) in the PG baseline, so psycopg
+    returns it naive (stored as UTC); SQLite returns it aware. Normalise
+    to an aware local datetime before any date maths or display —
+    timezone.localtime() raises on a naive value."""
+    if dt is None:
+        return None
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, dt_timezone.utc)
+    return timezone.localtime(dt)
+
+
+def _with_local_completed(items):
+    items = list(items)
+    for t in items:
+        t.completed_local = _local(t.completed_at)
+    return items
+
+
 def _completed(manager_id: int):
-    return (
-        ActionItem.objects.active_for_manager(manager_id)
-        .filter(status="completed")
-        .order_by("-completed_at")[:20]
+    """Done today (local time) — the To Do page's undo shelf. Everything
+    older lives in the Done archive (todos_done)."""
+    start_of_today = timezone.localtime().replace(
+        hour=0, minute=0, second=0, microsecond=0,
     )
+    return _with_local_completed(
+        ActionItem.objects.active_for_manager(manager_id)
+        .filter(status="completed", completed_at__gte=start_of_today)
+        .order_by("-completed_at")
+    )
+
+
+def _done_context(manager_id: int) -> dict:
+    return {
+        "completed": _completed(manager_id),
+        "done_count": ActionItem.objects.active_for_manager(manager_id)
+        .filter(status="completed").count(),
+    }
 
 
 def _recently_deleted(manager_id: int):
@@ -132,8 +172,8 @@ def todos_list(request):
     show_delegated = _show_delegated(request)
     return render(request, "todos.html", {
         **_list_context(manager.id, show_delegated),
-        "today_iso": date.today().isoformat(),
-        "completed": _completed(manager.id),
+        "today_iso": timezone.localdate().isoformat(),
+        **_done_context(manager.id),
         "deleted": _recently_deleted(manager.id),
         "form": ActionItemForm(manager_id=manager.id),
     })
@@ -159,10 +199,28 @@ def todos_add(request):
     item.status = "pending"
     item.created_at = timezone.now()
     item.save()
+    log_mutation(manager.id, "create", "ActionItem", item.id,
+                 f"Added to-do: {item.description[:60]}")
     return render(request, "_partials/todo_list_after_add.html", {
         **_list_context(manager.id, show_delegated),
         "form": ActionItemForm(manager_id=manager.id),
     })
+
+
+def _flag_qs(request) -> str:
+    return "?delegated=1" if _show_delegated(request) else ""
+
+
+def _plain_post_redirect(request):
+    """Where a non-HTMX complete/uncomplete goes: back to the page that
+    posted it (`next`, same-site only, e.g. a meeting page), else the list."""
+    nxt = request.POST.get("next", "")
+    if nxt and url_has_allowed_host_and_scheme(
+        nxt, allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return redirect(nxt)
+    return redirect(reverse("todos") + _flag_qs(request))
 
 
 @login_required
@@ -175,13 +233,19 @@ def todos_complete(request, todo_id: int):
         return err
     updated = (
         ActionItem.objects.active_for_manager(manager.id)
-        .filter(pk=todo_id, status="pending")
+        .filter(pk=todo_id, status__in=OPEN_STATUSES)
         .update(status="completed", completed_at=timezone.now())
     )
     if updated == 0:
-        return HttpResponse(status=404)
+        # A plain form from a stale page (second tab, double click) gets
+        # sent back rather than shown a bare 404.
+        return HttpResponse(status=404) if request.htmx else _plain_post_redirect(request)
+    log_mutation(manager.id, "update", "ActionItem", todo_id, "Completed to-do")
+    if not request.htmx:
+        # Plain form post (edit page, meeting page): no fragment.
+        return _plain_post_redirect(request)
     return render(request, "_partials/todo_row_completed.html", {
-        "completed": _completed(manager.id),
+        **_done_context(manager.id),
         "show_delegated": _show_delegated(request),
     })
 
@@ -200,10 +264,13 @@ def todos_uncomplete(request, todo_id: int):
         .update(status="pending", completed_at=None)
     )
     if updated == 0:
-        return HttpResponse(status=404)
+        return HttpResponse(status=404) if request.htmx else _plain_post_redirect(request)
+    log_mutation(manager.id, "update", "ActionItem", todo_id, "Reopened to-do")
+    if not request.htmx:
+        return _plain_post_redirect(request)
     return render(request, "_partials/todo_row_uncompleted.html", {
         **_list_context(manager.id, _show_delegated(request)),
-        "completed": _completed(manager.id),
+        **_done_context(manager.id),
     })
 
 
@@ -220,7 +287,7 @@ def todos_star(request, todo_id: int):
     from django.db.models import BooleanField, ExpressionWrapper, Q
     updated = (
         ActionItem.objects.active_for_manager(manager.id)
-        .filter(pk=todo_id, status="pending")
+        .filter(pk=todo_id, status__in=OPEN_STATUSES)
         .update(starred=ExpressionWrapper(
             ~Q(starred=True), output_field=BooleanField(),
         ))
@@ -232,7 +299,7 @@ def todos_star(request, todo_id: int):
 
 
 @login_required
-@require_http_methods(["DELETE"])
+@require_http_methods(["DELETE", "POST"])
 def todos_delete(request, todo_id: int):
     """HTMX: soft-delete (deleted_at=now). The row swaps out of the
     pending list; the Recently deleted section refreshes via oob and
@@ -246,10 +313,22 @@ def todos_delete(request, todo_id: int):
         .filter(pk=todo_id)
         .update(deleted_at=timezone.now())
     )
+    # Plain form = POST from the edit page; DELETE only ever comes from HTMX.
+    plain_form = request.method == "POST" and not request.htmx
     if updated == 0:
-        return HttpResponse(status=404)
+        return _plain_post_redirect(request) if plain_form else HttpResponse(status=404)
     log_mutation(manager.id, "delete", "ActionItem", todo_id,
                  "Deleted to-do (recoverable for 1 day)")
+    if plain_form:
+        # Delete lives on the to-do's own page (a plain form) — the list
+        # row's main action is Complete. The list then shows "Deleted …"
+        # with a one-click Restore (base.html reads the id from the tag).
+        desc = (
+            ActionItem.objects.for_manager(manager.id)
+            .filter(pk=todo_id).values_list("description", flat=True).first()
+        ) or "to-do"
+        messages.success(request, f"Deleted “{desc[:60]}”.", extra_tags=f"todo-undo:{todo_id}")
+        return _plain_post_redirect(request)
     return render(request, "_partials/todo_row_deleted.html", {
         "deleted": _recently_deleted(manager.id),
         "show_delegated": _show_delegated(request),
@@ -270,9 +349,12 @@ def todos_restore(request, todo_id: int):
         .update(deleted_at=None)
     )
     if updated == 0:
-        return HttpResponse(status=404)
+        return HttpResponse(status=404) if request.htmx else _plain_post_redirect(request)
     log_mutation(manager.id, "update", "ActionItem", todo_id,
                  "Restored deleted to-do")
+    if not request.htmx:
+        # The Restore button in the "Deleted …" message is a plain form.
+        return _plain_post_redirect(request)
     return render(request, "_partials/todo_row_restored.html", {
         **_list_context(manager.id, _show_delegated(request)),
         "deleted": _recently_deleted(manager.id),
@@ -294,9 +376,20 @@ def todos_edit(request, todo_id: int):
     if request.method == "POST":
         form = ActionItemForm(request.POST, instance=t, manager_id=manager.id)
         if form.is_valid():
-            obj = form.save()
+            # The status buttons submit this same form (name="intent"), so
+            # edits typed before clicking them are saved, not dropped.
+            intent = request.POST.get("intent")
+            with transaction.atomic():
+                obj = form.save()
+                if intent == "complete" and obj.status in OPEN_STATUSES:
+                    obj.status, obj.completed_at = "completed", timezone.now()
+                    obj.save(update_fields=["status", "completed_at"])
+                elif intent == "reopen" and obj.status == "completed":
+                    obj.status, obj.completed_at = "pending", None
+                    obj.save(update_fields=["status", "completed_at"])
+            verb = {"complete": "Saved and completed", "reopen": "Saved and reopened"}.get(intent, "Updated")
             log_mutation(manager.id, "update", "ActionItem", obj.id,
-                         f"Updated to-do: {obj.description[:60]}")
+                         f"{verb} to-do: {obj.description[:60]}")
             return redirect(reverse("todos") + flag_qs)
     else:
         form = ActionItemForm(instance=t, manager_id=manager.id)
@@ -342,6 +435,15 @@ def todos_delegate(request, todo_id: int):
         pk=member_id,
     )
     with transaction.atomic():
+        # Claim the to-do first (compare-and-delete): of two concurrent
+        # promotions only one deletes it, the other creates nothing.
+        claimed, _ = (
+            ActionItem.objects.active_for_manager(manager.id)
+            .filter(pk=t.pk, status="pending")
+            .delete()
+        )
+        if not claimed:
+            return HttpResponse(status=404)
         d = Delegation.objects.create(
             manager_id=manager.id,
             team_member=member,
@@ -353,8 +455,53 @@ def todos_delegate(request, todo_id: int):
             notes="Promoted from To Do",
             created_at=timezone.now(),
         )
-        t.delete()
+    log_mutation(manager.id, "delete", "ActionItem", t.pk,
+                 f"Promoted to delegation: {t.description[:60]}")
     log_mutation(manager.id, "create", "Delegation", d.id,
                  f"Promoted to-do to delegation for {member.name}: {d.task[:60]}")
     return render(request, "_partials/todo_list.html",
                   _list_context(manager.id, show_delegated))
+
+
+DONE_PAGE_SIZE = 100
+
+
+@login_required
+def todos_done(request):
+    """The Done archive: every completed to-do, newest first, grouped by
+    the local day it was completed. Reopen sends it back to the list."""
+    from itertools import groupby
+
+    from django.core.paginator import Paginator
+
+    manager, err = _require_manager(request)
+    if err:
+        return err
+    q = (request.GET.get("q") or "").strip()
+    done = (
+        ActionItem.objects.active_for_manager(manager.id)
+        .filter(status="completed")
+        .order_by("-completed_at", "-id")
+    )
+    if q:
+        done = done.filter(description__icontains=q)
+    page = Paginator(done, DONE_PAGE_SIZE).get_page(request.GET.get("page"))
+    today = timezone.localdate()
+
+    def day_label(t):
+        if t.completed_local is None:
+            return "Date unknown"
+        d = t.completed_local.date()
+        if d == today:
+            return "Today"
+        if d == today - timedelta(days=1):
+            return "Yesterday"
+        return f"{d:%A, %b} {d.day}, {d.year}"
+
+    groups = [(label, list(items)) for label, items in groupby(_with_local_completed(page.object_list), key=day_label)]
+    return render(request, "todos_done.html", {
+        "groups": groups,
+        "page": page,
+        "q": q,
+        "total": done.count(),
+    })

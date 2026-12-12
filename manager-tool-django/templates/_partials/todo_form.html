@@ -5,6 +5,14 @@ both #todo-form-wrap and #todo-list (oob).
 Phase 5.3.1: assignee removed (this is the manager's own list);
 due_time dropdown added next to due_date.
 {% endcomment %}
+<script>
+  // Quick due-date picks: browser-local date as YYYY-MM-DD (what <input type=date> wants).
+  window.mtSetDue = window.mtSetDue || function (inputId, days) {
+    var d = new Date(); d.setDate(d.getDate() + days);
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    document.getElementById(inputId).value = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  };
+</script>
 <form id="todo-form"
       hx-post="{% url 'todos-add' %}{% if show_delegated %}?delegated=1{% endif %}"
       hx-target="#todo-form-wrap"
@@ -13,7 +21,7 @@ due_time dropdown added next to due_date.
   {% csrf_token %}
 
   <div>
-    <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">Description *</label>
+    <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">What needs doing?</label>
     {{ form.description }}
     {% if form.description.errors %}<p class="text-xs text-red-600 mt-1">{{ form.description.errors.0 }}</p>{% endif %}
   </div>
@@ -22,6 +30,15 @@ due_time dropdown added next to due_date.
     <div>
       <label for="{{ form.due_date.id_for_label }}" class="block text-sm font-medium text-slate-700">Due date</label>
       {{ form.due_date }}
+      {# Quick picks fill the date input from the browser's local date; no server round-trip. #}
+      <div class="mt-1 flex flex-wrap gap-1" role="group" aria-label="Quick due dates">
+        <button type="button" onclick="mtSetDue('{{ form.due_date.id_for_label }}', 0)"
+                class="inline-flex items-center min-h-11 sm:min-h-7 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">Today</button>
+        <button type="button" onclick="mtSetDue('{{ form.due_date.id_for_label }}', 1)"
+                class="inline-flex items-center min-h-11 sm:min-h-7 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">Tomorrow</button>
+        <button type="button" onclick="mtSetDue('{{ form.due_date.id_for_label }}', 7)"
+                class="inline-flex items-center min-h-11 sm:min-h-7 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">Next week</button>
+      </div>
     </div>
     <div>
       <label for="{{ form.due_time.id_for_label }}" class="block text-sm font-medium text-slate-700">Due time</label>
@@ -32,11 +49,7 @@ due_time dropdown added next to due_date.
   <div>
     <label for="{{ form.event.id_for_label }}" class="block text-sm font-medium text-slate-700">Related event (optional)</label>
     {{ form.event }}
-    <p class="text-xs text-slate-500 mt-1">
-      Link this to-do to a 1:1 or other event so it surfaces in pre-meeting prep
-      (e.g. "Email PG her promotion paperwork" tied to her quarterly review).
-      Leave as <em>(none)</em> if it's freestanding.
-    </p>
+    <p class="text-xs text-slate-500 mt-1">Linked to-dos show up in that meeting's prep.</p>
   </div>
 
   <div class="flex justify-end">

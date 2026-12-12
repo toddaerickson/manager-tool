@@ -78,9 +78,9 @@ def analytics(request):
     all_actions = ActionItem.objects.active_for_manager(mid)
     action_total = all_actions.count()
     action_completed = all_actions.filter(status="completed").count()
-    action_pending = all_actions.filter(status="pending").count()
+    action_pending = all_actions.filter(status__in=ActionItem.OPEN_STATUSES).count()
     action_overdue = all_actions.filter(
-        status="pending", due_date__lt=today_iso,
+        status__in=ActionItem.OPEN_STATUSES, due_date__lt=today_iso,
     ).count()
     completion_pct = int(action_completed / action_total * 100) if action_total else 0
 

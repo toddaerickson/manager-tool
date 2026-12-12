@@ -103,6 +103,8 @@ Schedule Event has an always-visible Repeats selector. Pick None / Weekly / Mont
 
 ### Actions, Feedback & Goals
 - Action item tracking with inline add form, overdue warnings, and badge counts in sidebar ("To Do · 3 overdue")
+- Check-off-first To Do list: a round checkbox completes a to-do (Undo under "Done today"); delete lives on the to-do's page and is recoverable for a day
+- **Done archive** (`/todos/done/`): every completed to-do, grouped by day, searchable, with Reopen; meeting pages complete or reopen their linked to-dos in place
 - SBI framework feedback (Situation → Behavior → Impact) with edit/delete
 - Quarterly goal tracking with OKR-style key results, optional `target_date`, inline add/update/delete
 - Coaching pane available on feedback entry

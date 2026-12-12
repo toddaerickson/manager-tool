@@ -314,6 +314,7 @@ def _exercise_orm() -> None:
     _exercise_recurring_events_no_orphan(m1)
     _exercise_dashboard_naive_timestamp(m1)
     _exercise_privacy_names(m1, m2)
+    _exercise_event_delete_unlinks_children(m1)
 
 
 def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
@@ -384,6 +385,57 @@ def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
     )
     assert ActionItem.objects.for_manager(m1.id).get(pk=star.pk).starred is False, \
         "NOT-toggle UPDATE expression did not flip starred on PG"
+    _step("complete/reopen CAS updates accept legacy in_progress on PG")
+    legacy = ActionItem.objects.create(
+        manager_id=m1.id, description="smoke legacy", status="in_progress",
+    )
+    open_statuses = ("pending", "in_progress")  # todos.OPEN_STATUSES
+    assert ActionItem.objects.active_for_manager(m1.id).filter(
+        pk=legacy.pk, status__in=open_statuses,
+    ).update(status="completed", completed_at=timezone.now()) == 1
+    assert ActionItem.objects.active_for_manager(m2.id).filter(
+        pk=legacy.pk, status__in=open_statuses,
+    ).update(status="completed") == 0, "m2 completed m1's to-do — tenant leak"
+    legacy.delete()
+
+    _step("digest pending list: NULLS LAST + in_progress counted on PG")
+    from core.services.digest import generate_weekly_digest
+    undated = [
+        ActionItem.objects.create(manager_id=m1.id, description=f"smoke undated {i}", status="pending")
+        for i in range(11)
+    ]
+    dated = ActionItem.objects.create(
+        manager_id=m1.id, description="smoke dated digest", status="in_progress",
+        due_date="2099-06-01",
+    )
+    _, html = generate_weekly_digest(m1.id)
+    assert "smoke dated digest" in html[html.index("Pending Actions"):], \
+        "dated in_progress to-do missing from the digest's pending top 10 on PG"
+    for t in undated + [dated]:
+        t.delete()
+
+    _step("Done archive + Done today render on real PG (naive completed_at)")
+    # completed_at is TIMESTAMP (no tz) in the baseline: psycopg hands back
+    # naive datetimes, and timezone.localtime() raises on those. Drive the
+    # real views so the normalisation in todos._local is what's tested.
+    from django.test import RequestFactory
+    from core.views.todos import _completed, todos_done
+    done = ActionItem.objects.create(
+        manager_id=m1.id, description="smoke done", status="completed",
+        completed_at=timezone.now(),
+    )
+    req = RequestFactory().get("/todos/done/")
+    req.user = type("U", (), {"is_authenticated": True})()
+    req.manager = m1
+    resp = todos_done.__wrapped__(req)  # past @login_required; manager set above
+    assert resp.status_code == 200, f"Done archive failed on PG: {resp.status_code}"
+    assert b"smoke done" in resp.content and b"Today" in resp.content, \
+        "Done archive did not group today's completion under Today on PG"
+    today = _completed(m1.id)
+    assert [t.pk for t in today] == [done.pk], "Done today missed a completion on PG"
+    assert today[0].completed_local.tzinfo is not None
+    assert not _completed(m2.id), "m2 sees m1's Done today — tenant leak"
+    done.delete()
     star.delete()
 
     _step("delegate promotion is atomic (forced-failure no-orphan)")
@@ -412,15 +464,27 @@ def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
     assert ActionItem.objects.active_for_manager(m1.id).filter(pk=promo.pk).exists(), \
         "to-do vanished despite rolled-back promotion"
 
-    _step("delegate promotion happy path on real PG")
+    _step("delegate promotion happy path on real PG (claim-then-create)")
+    # Mirrors todos_delegate: compare-and-delete claims the to-do first,
+    # so a second concurrent promotion claims 0 rows and creates nothing.
     with transaction.atomic():
+        claimed, _ = (
+            ActionItem.objects.active_for_manager(m1.id)
+            .filter(pk=promo.pk, status="pending").delete()
+        )
+        assert claimed == 1, f"first claim should delete the to-do, got {claimed}"
         d = Delegation.objects.create(
             manager_id=m1.id, team_member=member, task=promo.description,
             autonomy_level="guided", check_in_date=promo.due_date,
             status="active", notes="Promoted from To Do",
             created_at=timezone.now(),
         )
-        promo.delete()
+    with transaction.atomic():
+        again, _ = (
+            ActionItem.objects.active_for_manager(m1.id)
+            .filter(pk=promo.pk, status="pending").delete()
+        )
+    assert again == 0, "second promotion re-claimed an already-promoted to-do"
     assert d.check_in_date == "2026-09-01"
     assert not ActionItem.objects.for_manager(m1.id).filter(pk=promo.pk).exists()
     assert not Delegation.objects.for_manager(m2.id).filter(pk=d.pk).exists(), \
@@ -531,6 +595,43 @@ def _exercise_recurring_events_no_orphan(manager) -> None:
             f"NO-ORPHAN FAIL: {final - initial} orphan event row(s) left after "
             f"forced failure (transaction did not roll back)"
         )
+
+
+def _exercise_event_delete_unlinks_children(manager) -> None:
+    """Deleting an event that a to-do or feedback row points at.
+
+    The cutover baseline declares action_items.event_id and
+    feedback.event_id as plain `REFERENCES events(id)` (NO ACTION, not
+    deferrable), and the models said DO_NOTHING — so on PG the DELETE
+    raised IntegrityError (a 500 from events_delete). SQLite never
+    enforced it inside pytest. on_delete=SET_NULL makes Django null the
+    links before deleting the event; prove it on real PG through the
+    same ORM call the view makes."""
+    from core.models import ActionItem, Event, Feedback, TeamMember
+
+    _step("deleting an event nulls linked to-dos + feedback (PG FK)")
+    member = TeamMember.objects.active_for_manager(manager.id).first()
+    assert member is not None, "smoke seed should have created a team member"
+    ev = Event.objects.create(
+        manager_id=manager.id, title="smoke linked event", event_type="one_on_one",
+        scheduled_date="2026-09-10", scheduled_time="10:00",
+    )
+    todo = ActionItem.objects.create(
+        manager_id=manager.id, description="smoke todo on event",
+        status="pending", event=ev,
+    )
+    fb = Feedback.objects.create(
+        manager_id=manager.id, team_member=member, feedback_type="positive",
+        event=ev,
+    )
+    deleted, _ = Event.objects.for_manager(manager.id).filter(pk=ev.pk).delete()
+    assert deleted >= 1, "event was not deleted"
+    todo.refresh_from_db()
+    fb.refresh_from_db()
+    assert todo.event_id is None, "to-do still points at the deleted event"
+    assert fb.event_id is None, "feedback still points at the deleted event"
+    todo.delete()
+    fb.delete()
 
 
 def _exercise_privacy_names(m1, m2) -> None:

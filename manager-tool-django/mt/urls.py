@@ -28,6 +28,7 @@ urlpatterns = [
     path("events/<int:event_id>/invite/", core_views.events_send_invite, name="events-invite"),
     path("todos/", core_views.todos_list, name="todos"),
     path("todos/add/", core_views.todos_add, name="todos-add"),
+    path("todos/done/", core_views.todos_done, name="todos-done"),
     path("todos/<int:todo_id>/complete/", core_views.todos_complete, name="todos-complete"),
     path("todos/<int:todo_id>/uncomplete/", core_views.todos_uncomplete, name="todos-uncomplete"),
     path("todos/<int:todo_id>/delete/", core_views.todos_delete, name="todos-delete"),

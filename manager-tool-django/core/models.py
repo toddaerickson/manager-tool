@@ -260,8 +260,14 @@ class Event(models.Model):
 
 
 class ActionItem(models.Model):
+    # The DB CHECK allows pending, in_progress, completed. No UI sets
+    # in_progress, but legacy rows may carry it: every "open to-do" query
+    # (list, digest, dashboard, analytics, coaching) uses this, so such a
+    # row is never invisible or uncounted.
+    OPEN_STATUSES = ("pending", "in_progress")
+
     manager_id = models.IntegerField(blank=True, null=True, db_index=True)
-    event = models.ForeignKey(Event, models.DO_NOTHING, blank=True, null=True)
+    event = models.ForeignKey(Event, models.SET_NULL, blank=True, null=True)
     one_on_one_session = models.ForeignKey(
         "OneOnOneSession", models.SET_NULL, blank=True, null=True,
     )
@@ -414,7 +420,7 @@ class Delegation(models.Model):
 
 class Feedback(models.Model):
     team_member = models.ForeignKey(TeamMember, models.DO_NOTHING)
-    event = models.ForeignKey(Event, models.DO_NOTHING, blank=True, null=True)
+    event = models.ForeignKey(Event, models.SET_NULL, blank=True, null=True)
     feedback_type = models.TextField()
     situation = models.TextField(blank=True, null=True)
     behavior = models.TextField(blank=True, null=True)

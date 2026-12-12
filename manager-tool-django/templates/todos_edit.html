@@ -14,7 +14,7 @@
       {% csrf_token %}
 
       <div>
-        <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">Description *</label>
+        <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">What needs doing?</label>
         {{ form.description }}
         {% if form.description.errors %}<p class="text-xs text-red-600 mt-1">{{ form.description.errors.0 }}</p>{% endif %}
       </div>
@@ -38,15 +38,30 @@
 
       <p class="text-xs text-slate-500 pt-1">
         Created {% if todo.created_at %}{{ todo.created_at|date:"m/d/y H:i" }}{% else %}—{% endif %}
-        · Status {{ todo.status|default:"pending" }}
-        {% if todo.completed_at %} · Completed {{ todo.completed_at|date:"m/d/y H:i" }}{% endif %}
+        · {% if todo.status == "completed" %}Completed{% if todo.completed_at %} {{ todo.completed_at|date:"m/d/y H:i" }}{% endif %}{% elif todo.status == "in_progress" %}In progress{% else %}Not done{% endif %}
       </p>
 
       <div class="flex items-center justify-between pt-2">
         <a href="{% url 'todos' %}{% if show_delegated %}?delegated=1{% endif %}" class="text-sm text-slate-600 hover:text-slate-900 underline">Back to To Do</a>
-        <button type="submit" class="bg-accent-700 text-white text-sm px-4 py-2 rounded hover:bg-accent-800">Save changes</button>
+        <div class="flex items-center gap-2">
+          {# Same form as the fields, so edits are saved along with the status change. #}
+          {% if todo.status == "completed" %}
+          {# Plain save first: Enter in a field submits the first button. #}
+          <button type="submit" class="bg-accent-700 text-white text-sm px-4 py-2 rounded hover:bg-accent-800">Save changes</button>
+          <button type="submit" name="intent" value="reopen" class="text-sm px-4 py-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">Save &amp; mark not done</button>
+          {% else %}
+          <button type="submit" class="text-sm px-4 py-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">Save changes</button>
+          <button type="submit" name="intent" value="complete" class="bg-accent-700 text-white text-sm px-4 py-2 rounded hover:bg-accent-800">Save &amp; mark complete</button>
+          {% endif %}
+        </div>
       </div>
     </form>
   </div>
+
+  {# Delete is deliberately off the list rows (their main action is Complete). It's recoverable for 1 day from "Recently deleted" on the To Do page. #}
+  <form method="post" action="{% url 'todos-delete' todo.id %}{% if show_delegated %}?delegated=1{% endif %}" class="mt-4 flex justify-end">
+    {% csrf_token %}
+    <button type="submit" class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded text-sm text-red-700 hover:bg-red-50">Delete to-do</button>
+  </form>
 </div>
 {% endblock %}

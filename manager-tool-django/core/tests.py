@@ -11,6 +11,8 @@ Per-helper / per-view cross-tenant tests come later (Phase 5, alongside
 each page port).
 """
 
+import re
+
 import pytest
 from django.test import override_settings
 
@@ -1093,6 +1095,19 @@ class TestEventsDelete:
         assert resp.status_code == 200
         assert not Event.objects.filter(pk=ev.id).exists()
 
+    def test_delete_unlinks_todos_and_feedback(self, client):
+        """Linked rows lose the link, not the row (and on PG the delete
+        no longer violates the FK — see smoke_pg_django)."""
+        from core.models import ActionItem, Feedback, TeamMember
+        m, ev = self._setup(client)
+        member = TeamMember.objects.create(manager_id=m.id, name="Pat")
+        todo = ActionItem.objects.create(manager_id=m.id, description="prep", status="pending", event=ev)
+        fb = Feedback.objects.create(manager_id=m.id, team_member=member, feedback_type="positive", event=ev)
+        assert client.delete(f"/events/{ev.id}/delete/").status_code == 200
+        todo.refresh_from_db()
+        fb.refresh_from_db()
+        assert todo.event_id is None and fb.event_id is None
+
     def test_delete_completed_event_works(self, client):
         """Cancel only works on status='scheduled' — Delete works on
         any status (used to clean up dupes regardless of state)."""
@@ -1801,18 +1816,24 @@ class TestTodosList:
         assert "Mine pending" in body
         assert "Other pending" not in body
 
-    def test_completed_appears_in_recently_completed(self, client):
+    def test_done_today_shows_today_only_and_links_archive(self, client):
         from datetime import timedelta
         from django.utils import timezone
         from core.models import ActionItem
         m = self._setup(client)
         ActionItem.objects.create(
             description="DoneOne", manager_id=m.id,
-            status="completed", completed_at=timezone.now() - timedelta(hours=1),
+            status="completed", completed_at=timezone.now(),
+        )
+        ActionItem.objects.create(
+            description="DoneLastWeek", manager_id=m.id,
+            status="completed", completed_at=timezone.now() - timedelta(days=7),
         )
         body = client.get("/todos/").content.decode()
-        assert "Recently completed" in body
+        assert "Done today (1)" in body
         assert "DoneOne" in body
+        assert "DoneLastWeek" not in body  # lives in the archive
+        assert "Done archive (2)" in body
 
     def test_overdue_is_red_bold_without_text_marker(self, client):
         """Overdue dates render red + bold, not with an '(overdue)'
@@ -1827,19 +1848,28 @@ class TestTodosList:
         )
         body = client.get("/todos/").content.decode()
         assert "LateThing" in body
-        assert "(overdue)" not in body
+        # Screen-reader-only text is fine (colour alone fails WCAG 1.4.1);
+        # a visible suffix is not.
+        assert "(overdue)" not in re.sub(r'<span class="sr-only">[^<]*</span>', "", body)
         assert "text-red-600 font-bold" in body
 
     def test_header_title_checkbox_and_date(self, client):
-        """Title line: 'To Do — Manager', Show Delegated? checkbox, and
-        today's date as MM/DD/YY. The old caption is gone."""
+        """Title line: 'To Do', Include delegated checkbox, a link to the
+        Done archive, and today's date as MM/DD/YY."""
         from datetime import date
         self._setup(client)
         body = client.get("/todos/").content.decode()
-        assert "To Do — Manager" in body
-        assert "Show Delegated?" in body
+        assert '<h1 class="text-2xl font-semibold">To Do</h1>' in body
+        assert "Include delegated" in body
+        assert 'href="/todos/done/"' in body
         assert date.today().strftime("%m/%d/%y") in body
         assert "work you're holding" not in body
+
+    def test_add_form_has_quick_due_dates(self, client):
+        self._setup(client)
+        body = client.get("/todos/").content.decode()
+        for label, days in (("Today", 0), ("Tomorrow", 1), ("Next week", 7)):
+            assert re.search(rf"mtSetDue\('id_due_date', {days}\)\"[^>]*>{label}</button>", body), label
 
     def test_due_date_renders_mmddyy(self, client):
         from core.models import ActionItem
@@ -1975,7 +2005,7 @@ class TestTodosCompleteUncomplete:
 
     def test_complete_sets_status_and_completed_at(self, client):
         m, ai = self._setup(client)
-        resp = client.post(f"/todos/{ai.id}/complete/")
+        resp = client.post(f"/todos/{ai.id}/complete/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 200
         ai.refresh_from_db()
         assert ai.status == "completed"
@@ -1985,7 +2015,7 @@ class TestTodosCompleteUncomplete:
         m, ai = self._setup(client)
         ai.status = "completed"
         ai.save()
-        resp = client.post(f"/todos/{ai.id}/complete/")
+        resp = client.post(f"/todos/{ai.id}/complete/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 404
 
     def test_complete_cross_tenant_returns_404(self, client):
@@ -1998,7 +2028,7 @@ class TestTodosCompleteUncomplete:
         other = ActionItem.objects.create(
             description="other", manager_id=m2.id, status="pending",
         )
-        resp = client.post(f"/todos/{other.id}/complete/")
+        resp = client.post(f"/todos/{other.id}/complete/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 404
         other.refresh_from_db()
         assert other.status == "pending"
@@ -2009,7 +2039,7 @@ class TestTodosCompleteUncomplete:
         ai.status = "completed"
         ai.completed_at = timezone.now()
         ai.save()
-        resp = client.post(f"/todos/{ai.id}/uncomplete/")
+        resp = client.post(f"/todos/{ai.id}/uncomplete/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 200
         ai.refresh_from_db()
         assert ai.status == "pending"
@@ -2017,8 +2047,271 @@ class TestTodosCompleteUncomplete:
 
     def test_uncomplete_already_pending_returns_404(self, client):
         m, ai = self._setup(client)  # ai is already pending
-        resp = client.post(f"/todos/{ai.id}/uncomplete/")
+        resp = client.post(f"/todos/{ai.id}/uncomplete/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 404
+
+    def test_stale_plain_form_redirects_instead_of_bare_404(self, client):
+        """Edit page open in two tabs: completing in the second tab must
+        land on the list, not a blank 404 page — and change nothing."""
+        m, ai = self._setup(client)
+        ai.status = "completed"
+        ai.save()
+        resp = client.post(f"/todos/{ai.id}/complete/")
+        assert resp.status_code == 302 and resp["Location"] == "/todos/"
+
+    def test_complete_and_reopen_are_audited(self, client):
+        from core.models import AuditLog
+        m, ai = self._setup(client)
+        client.post(f"/todos/{ai.id}/complete/", HTTP_HX_REQUEST="true")
+        client.post(f"/todos/{ai.id}/uncomplete/", HTTP_HX_REQUEST="true")
+        details = list(AuditLog.objects.filter(entity_type="ActionItem", entity_id=ai.id).values_list("summary", flat=True))
+        assert any("Completed" in d for d in details)
+        assert any("Reopened" in d for d in details)
+
+    def test_in_progress_row_is_listed(self, client):
+        """A legacy in_progress row must show in the pending list, or it
+        can never be seen or completed from To Do."""
+        m, ai = self._setup(client)
+        ai.description = "Half done thing"
+        ai.status = "in_progress"
+        ai.save()
+        body = client.get("/todos/").content.decode()
+        assert "Half done thing" in body
+        assert f'hx-post="/todos/{ai.id}/complete/"' in body
+
+    def test_plain_form_complete_redirects_to_list(self, client):
+        """The to-do's own page posts a plain form (no HTMX): the manager
+        must land back on the list, not on a bare HTML fragment."""
+        m, ai = self._setup(client)
+        resp = client.post(f"/todos/{ai.id}/complete/?delegated=1")
+        assert resp.status_code == 302
+        assert resp["Location"] == "/todos/?delegated=1"
+        ai.refresh_from_db()
+        assert ai.status == "completed"
+
+    def test_plain_form_uncomplete_redirects_to_list(self, client):
+        from django.utils import timezone
+        m, ai = self._setup(client)
+        ai.status = "completed"
+        ai.completed_at = timezone.now()
+        ai.save()
+        resp = client.post(f"/todos/{ai.id}/uncomplete/")
+        assert resp.status_code == 302
+        assert resp["Location"] == "/todos/"
+        ai.refresh_from_db()
+        assert ai.status == "pending"
+
+    def test_in_progress_can_be_completed(self, client):
+        m, ai = self._setup(client)
+        ai.status = "in_progress"
+        ai.save()
+        resp = client.post(f"/todos/{ai.id}/complete/")
+        assert resp.status_code == 302
+        ai.refresh_from_db()
+        assert ai.status == "completed"
+
+    def test_row_leads_with_complete_and_has_no_delete(self, client):
+        """Owner: the row's action should be Complete, not Delete. The
+        checkbox is the row's first control; Delete lives on the edit page."""
+        m, ai = self._setup(client)
+        body = client.get("/todos/").content.decode()
+        row = body[body.index(f'id="todo-row-{ai.id}"'):]
+        row = row[:row.index("</tr>")]
+        assert row.index(f'hx-post="/todos/{ai.id}/complete/"') < row.index("todos/" + str(ai.id) + "/star/")
+        assert 'aria-label="Mark complete: x"' in row
+        assert "/delete/" not in row
+        assert "Delegate" in row
+
+    def test_edit_page_offers_mark_complete(self, client):
+        m, ai = self._setup(client)
+        body = client.get(f"/todos/{ai.id}/edit/").content.decode()
+        assert 'name="intent" value="complete"' in body
+        assert "Save &amp; mark complete" in body
+
+    def test_mark_complete_on_edit_page_keeps_unsaved_edits(self, client):
+        """Review finding: the status button used a separate form and
+        silently dropped edits typed into the fields."""
+        m, ai = self._setup(client)
+        resp = client.post(f"/todos/{ai.id}/edit/", {
+            "description": "Renamed before completing",
+            "due_date": "2099-03-01", "due_time": "", "intent": "complete",
+        })
+        assert resp.status_code == 302
+        ai.refresh_from_db()
+        assert ai.description == "Renamed before completing"
+        assert ai.due_date == "2099-03-01"
+        assert ai.status == "completed" and ai.completed_at is not None
+
+    def test_edit_page_offers_mark_not_done_when_completed(self, client):
+        from django.utils import timezone
+        m, ai = self._setup(client)
+        ai.status = "completed"
+        ai.completed_at = timezone.now()
+        ai.save()
+        body = client.get(f"/todos/{ai.id}/edit/").content.decode()
+        assert 'name="intent" value="reopen"' in body
+        # Enter in a field submits the first button: it must be plain Save.
+        assert body.index("Save changes") < body.index('value="reopen"')
+        resp = client.post(f"/todos/{ai.id}/edit/", {
+            "description": ai.description, "due_time": "", "intent": "reopen",
+        })
+        assert resp.status_code == 302
+        ai.refresh_from_db()
+        assert ai.status == "pending" and ai.completed_at is None
+
+
+@pytest.mark.django_db
+class TestOpenStatusesEverywhere:
+    """Legacy in_progress to-dos count as open on the dashboard and in
+    analytics, so pending + completed adds up to the total."""
+
+    def _setup(self, client):
+        from django.contrib.auth import get_user_model
+        m = Manager.objects.create(username="open_t", display_name="O", password_hash="x", email="open_t@example.com")
+        u = get_user_model().objects.create_user(username="open_t@example.com", email="open_t@example.com", password="x")
+        client.force_login(u)
+        return m
+
+    def test_analytics_totals_add_up(self, client):
+        m = self._setup(client)
+        ActionItem.objects.create(manager_id=m.id, description="a", status="pending")
+        ActionItem.objects.create(manager_id=m.id, description="b", status="in_progress", due_date="2020-01-01")
+        ActionItem.objects.create(manager_id=m.id, description="c", status="completed")
+        ctx = client.get("/analytics/").context
+        assert ctx["action_total"] == 3
+        assert ctx["action_pending"] + ctx["action_completed"] == ctx["action_total"]
+        assert ctx["action_overdue"] == 1
+
+    def test_dashboard_lists_overdue_in_progress(self, client):
+        m = self._setup(client)
+        ActionItem.objects.create(manager_id=m.id, description="LegacyLate", status="in_progress", due_date="2020-01-01")
+        body = client.get("/dashboard/panels/overview/", HTTP_HX_REQUEST="true").content.decode()
+        assert "Overdue: LegacyLate" in body
+
+
+class TestServerDateIsLocal:
+    """Guard against a recurring false alarm: "date.today() is UTC on
+    Render, so 'today' flips at ~7pm Eastern". It isn't — on Unix,
+    django.conf.Settings sets os.environ["TZ"] = TIME_ZONE and calls
+    time.tzset(), so every Django process (gunicorn, crons, manage.py)
+    gets the America/New_York date from date.today(). If this ever
+    fails (TIME_ZONE changed, settings no longer set TZ), switch the
+    app's "today" to timezone.localdate()."""
+
+    def test_process_timezone_follows_settings(self):
+        import os
+        from django.conf import settings
+        assert settings.TIME_ZONE == "America/New_York"
+        assert os.environ.get("TZ") == settings.TIME_ZONE
+
+
+@pytest.mark.django_db
+class TestTodosDone:
+    """GET /todos/done/ — the archive of completed to-dos."""
+
+    def _setup(self, client, email="todd_done@example.com"):
+        from django.contrib.auth import get_user_model
+        m = Manager.objects.create(
+            username=email.split("@")[0], display_name="Todd",
+            password_hash="x", email=email,
+        )
+        u = get_user_model().objects.create_user(username=email, email=email, password="x")
+        client.force_login(u)
+        return m
+
+    def _done(self, m, text, days_ago=0):
+        from datetime import timedelta
+        from django.utils import timezone
+        from core.models import ActionItem
+        return ActionItem.objects.create(
+            description=text, manager_id=m.id, status="completed",
+            completed_at=timezone.now() - timedelta(days=days_ago),
+        )
+
+    def test_anonymous_redirects_and_no_manager_403(self, client):
+        assert client.get("/todos/done/").status_code == 302
+        from django.contrib.auth import get_user_model
+        u = get_user_model().objects.create_user(username="s@x.com", email="s@x.com", password="x")
+        client.force_login(u)
+        assert client.get("/todos/done/").status_code == 403
+
+    def test_lists_all_completed_grouped_newest_first(self, client):
+        from core.models import ActionItem
+        m = self._setup(client)
+        self._done(m, "Finished today")
+        self._done(m, "Finished yesterday", days_ago=1)
+        self._done(m, "Finished long ago", days_ago=400)
+        ActionItem.objects.create(description="Still open", manager_id=m.id, status="pending")
+        resp = client.get("/todos/done/")
+        body = resp.content.decode()
+        labels = [label for label, _ in resp.context["groups"]]
+        assert labels[:2] == ["Today", "Yesterday"]
+        assert body.index("Finished today") < body.index("Finished yesterday") < body.index("Finished long ago")
+        assert "Still open" not in body
+        assert resp.context["total"] == 3
+
+    def test_only_own_and_not_deleted(self, client):
+        from django.utils import timezone
+        m = self._setup(client)
+        other = Manager.objects.create(username="o_done", display_name="O", password_hash="x", email="o_done@example.com")
+        self._done(other, "Someone else's")
+        gone = self._done(m, "Deleted after done")
+        gone.deleted_at = timezone.now()
+        gone.save()
+        body = client.get("/todos/done/").content.decode()
+        assert "Someone else" not in body
+        assert "Deleted after done" not in body
+
+    def test_search(self, client):
+        m = self._setup(client)
+        self._done(m, "Budget review")
+        self._done(m, "Hiring plan")
+        body = client.get("/todos/done/", {"q": "budget"}).content.decode()
+        assert "Budget review" in body and "Hiring plan" not in body
+
+    def test_reopen_returns_to_archive(self, client):
+        m = self._setup(client)
+        t = self._done(m, "Oops not done")
+        body = client.get("/todos/done/?q=Oops").content.decode()
+        assert 'name="next" value="/todos/done/?q=Oops"' in body
+        resp = client.post(f"/todos/{t.id}/uncomplete/", {"next": "/todos/done/?q=Oops"})
+        assert resp["Location"] == "/todos/done/?q=Oops"
+        t.refresh_from_db()
+        assert t.status == "pending"
+
+    def test_paginates(self, client):
+        from core.views.todos import DONE_PAGE_SIZE
+        m = self._setup(client)
+        for i in range(DONE_PAGE_SIZE + 3):
+            self._done(m, f"item {i}", days_ago=i % 5)
+        first = client.get("/todos/done/")
+        assert sum(len(items) for _, items in first.context["groups"]) == DONE_PAGE_SIZE
+        second = client.get("/todos/done/?page=2")
+        assert sum(len(items) for _, items in second.context["groups"]) == 3
+
+    def test_delete_from_edit_page_is_recoverable(self, client):
+        from core.models import ActionItem
+        m = self._setup(client)
+        t = ActionItem.objects.create(description="Drop me", manager_id=m.id, status="pending")
+        assert f'action="/todos/{t.id}/delete/' in client.get(f"/todos/{t.id}/edit/").content.decode()
+        resp = client.post(f"/todos/{t.id}/delete/")
+        assert resp.status_code == 302 and resp["Location"] == "/todos/"
+        body = client.get("/todos/").content.decode()
+        assert "Recently deleted" in body and f"/todos/{t.id}/restore/" in body
+
+    def test_delete_message_offers_one_click_restore(self, client):
+        from core.models import ActionItem
+        m = self._setup(client)
+        t = ActionItem.objects.create(description="Oops deleted", manager_id=m.id, status="pending")
+        page = client.post(f"/todos/{t.id}/delete/", follow=True).content.decode()
+        assert "Deleted “Oops deleted”." in page
+        msg = page[page.index("Deleted “Oops deleted”") - 600:page.index("Deleted “Oops deleted”") + 400]
+        assert f'action="/todos/{t.id}/restore/"' in msg and "Restore</button>" in msg
+        resp = client.post(f"/todos/{t.id}/restore/")
+        assert resp.status_code == 302 and resp["Location"] == "/todos/"
+        t.refresh_from_db()
+        assert t.deleted_at is None
+        assert "Oops deleted" in client.get("/todos/").content.decode()
 
 
 @pytest.mark.django_db
@@ -2097,7 +2390,7 @@ class TestTodosDelete:
             description="ComeBack", manager_id=m.id, status="pending",
             deleted_at=timezone.now(),
         )
-        resp = client.post(f"/todos/{ai.id}/restore/")
+        resp = client.post(f"/todos/{ai.id}/restore/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 200
         ai.refresh_from_db()
         assert ai.deleted_at is None
@@ -2113,7 +2406,7 @@ class TestTodosDelete:
             description="TooLate", manager_id=m.id, status="pending",
             deleted_at=timezone.now() - timedelta(days=2),
         )
-        assert client.post(f"/todos/{ai.id}/restore/").status_code == 404
+        assert client.post(f"/todos/{ai.id}/restore/", HTTP_HX_REQUEST="true").status_code == 404
 
     def test_restore_cross_tenant_returns_404(self, client):
         from django.utils import timezone
@@ -2127,7 +2420,7 @@ class TestTodosDelete:
             description="other", manager_id=m2.id, status="pending",
             deleted_at=timezone.now(),
         )
-        assert client.post(f"/todos/{other.id}/restore/").status_code == 404
+        assert client.post(f"/todos/{other.id}/restore/", HTTP_HX_REQUEST="true").status_code == 404
 
     def test_expired_rows_purged_on_page_load(self, client):
         from datetime import timedelta
@@ -2497,7 +2790,7 @@ class TestTodosShowDelegated:
             description="FinishedTodo", manager_id=m.id,
             status="completed", completed_at=timezone.now(),
         )
-        body = client.post(f"/todos/{done.id}/uncomplete/?delegated=1").content.decode()
+        body = client.post(f"/todos/{done.id}/uncomplete/?delegated=1", HTTP_HX_REQUEST="true").content.decode()
         assert "Delegated work" in body  # merged view preserved
         page = client.get("/todos/?delegated=1").content.decode()
         assert f"/todos/{done.id}/complete/?delegated=1" in page  # buttons carry flag
@@ -4210,6 +4503,30 @@ class TestDigestService:
         assert "ZombieDigestTask" not in html
         assert "Overdue task" in html  # the live one still shows
 
+    def test_digest_counts_legacy_in_progress_todos(self):
+        from core.services.digest import generate_weekly_digest
+        m = self._seed()
+        ActionItem.objects.create(
+            manager_id=m.id, description="HalfDoneOverdue",
+            due_date="2020-02-01", status="in_progress",
+        )
+        _, html = generate_weekly_digest(m.id)
+        assert html.count("HalfDoneOverdue") >= 1
+
+    def test_digest_pending_lists_dated_before_undated(self):
+        """SQLite sorts NULL due dates first, PG last: the explicit
+        nulls_last keeps a dated to-do in the top 10 on both."""
+        from core.services.digest import generate_weekly_digest
+        m = self._seed()
+        for i in range(12):
+            ActionItem.objects.create(manager_id=m.id, description=f"Undated{i}", status="pending")
+        ActionItem.objects.create(
+            manager_id=m.id, description="DatedFuture", due_date="2099-06-01", status="pending",
+        )
+        _, html = generate_weekly_digest(m.id)
+        pending = html[html.index("Pending Actions"):]
+        assert "DatedFuture" in pending
+
     def test_generate_weekly_digest_empty_manager(self):
         from core.services.digest import generate_weekly_digest
         m = Manager.objects.create(
@@ -4878,6 +5195,36 @@ class TestOneOnOneSessions:
         assert "Review deck" in current and f"{member.name} · Completed" in current
         assert "Review deck" not in previous and "Prepare agenda" not in previous
         assert "Unlinked old work" not in body and "Foreign work" not in body
+
+    def test_meeting_commitment_can_be_completed_and_reopened_in_place(self, client):
+        manager, member = self._setup(client)
+        meeting = OneOnOneSession.objects.create(
+            manager=manager, team_member=member, session_date="2026-05-10", status="completed",
+        )
+        client.post(f"/meetings/{meeting.pk}/action/", {"description": "Send recap"})
+        item = ActionItem.objects.for_manager(manager.pk).get(description="Send recap")
+        page = f"/meetings/{meeting.pk}/"
+        body = client.get(page).content.decode()
+        assert f'action="/todos/{item.pk}/complete/"' in body
+        assert f'name="next" value="{page}"' in body
+        assert 'name="csrfmiddlewaretoken"' in body.split(f'action="/todos/{item.pk}/complete/"')[1][:400]
+
+        done = client.post(f"/todos/{item.pk}/complete/", {"next": page})
+        assert done.status_code == 302 and done["Location"] == page
+        item.refresh_from_db()
+        assert item.status == "completed"
+        assert f'action="/todos/{item.pk}/uncomplete/"' in client.get(page).content.decode()
+
+        reopened = client.post(f"/todos/{item.pk}/uncomplete/", {"next": page})
+        assert reopened["Location"] == page
+        item.refresh_from_db()
+        assert item.status == "pending"
+
+    def test_complete_ignores_an_off_site_next(self, client):
+        manager, member = self._setup(client)
+        item = ActionItem.objects.create(manager_id=manager.pk, description="x", status="pending")
+        resp = client.post(f"/todos/{item.pk}/complete/", {"next": "https://evil.example/"})
+        assert resp["Location"] == "/todos/"
 
     def test_delegating_a_personal_commitment_preserves_its_meeting_link(self, client):
         manager, member = self._setup(client)
