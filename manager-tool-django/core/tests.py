@@ -296,6 +296,22 @@ class TestDashboardView:
         assert "Write quarterly report" in body
         assert "Next actions" in body
 
+    def test_overview_due_today_and_tomorrow_card(self, client):
+        """Today + Tomorrow only; overdue stays in Next Actions (no duplicate)."""
+        from datetime import date, timedelta
+        m = Manager.objects.create(username="due_card", display_name="D", password_hash="x", email="due_card@example.com")
+        self._login_as(client, "due_card@example.com")
+        t = date.today()
+        ActionItem.objects.create(manager_id=m.id, description="CardToday", status="pending", due_date=t.isoformat())
+        ActionItem.objects.create(manager_id=m.id, description="CardTomorrow", status="pending", due_date=(t + timedelta(days=1)).isoformat())
+        ActionItem.objects.create(manager_id=m.id, description="CardLate", status="pending", due_date=(t - timedelta(days=2)).isoformat())
+        ActionItem.objects.create(manager_id=m.id, description="CardNextWeek", status="pending", due_date=(t + timedelta(days=5)).isoformat())
+        body = client.get("/dashboard/panels/overview/", HTTP_HX_REQUEST="true").content.decode()
+        card = body[body.index("Due today &amp; tomorrow"):body.index(">Next actions<")]
+        assert "CardToday" in card and "CardTomorrow" in card
+        assert "CardLate" not in card and "CardNextWeek" not in card
+        assert body.count("CardLate") == 1  # listed once, in Next Actions
+
     def test_overview_cross_tenant_isolation(self, client):
         from datetime import date
         Manager.objects.create(
@@ -849,7 +865,8 @@ class TestEventsUpcoming:
         m, today, tomorrow = self._setup(client)
         resp = client.get("/events/")
         assert resp.status_code == 200
-        assert "Nothing scheduled" in resp.content.decode()
+        # Upcoming now covers every due item, not only events.
+        assert "Nothing due" in resp.content.decode()
 
     def test_only_own_scheduled_future_events_shown(self, client):
         from datetime import timedelta
@@ -888,6 +905,39 @@ class TestEventsUpcoming:
         assert "Mine past" not in body
         assert "Mine cancelled" not in body
         assert "Other&#x27;s" not in body and "Other's" not in body
+
+    def test_timeline_merges_due_items_with_overdue_first(self, client):
+        from datetime import timedelta
+        from core.models import Delegation
+        m, today, tomorrow = self._setup(client)
+        tm = TeamMember.objects.create(manager_id=m.id, name="Robin")
+        ActionItem.objects.create(manager_id=m.id, description="Slipped todo", status="pending",
+                                  due_date=(today - timedelta(days=3)).isoformat())
+        ActionItem.objects.create(manager_id=m.id, description="Tomorrow todo", status="pending",
+                                  due_date=tomorrow.isoformat())
+        Delegation.objects.create(manager_id=m.id, team_member=tm, task="Deck check-in", status="active",
+                                  check_in_date=today.isoformat())
+        Event.objects.create(manager_id=m.id, title="Quarter planning", event_type="other",
+                             scheduled_date=(today + timedelta(days=40)).isoformat(),
+                             scheduled_time="10:00", status="scheduled")
+        body = client.get("/events/").content.decode()
+        order = [body.index(x) for x in ("Overdue", "Slipped todo", "Deck check-in", "Tomorrow todo", "Quarter planning")]
+        assert order == sorted(order)
+        assert ">Check-in</span>" in body and "Robin" in body
+
+    def test_todo_done_returns_to_upcoming(self, client):
+        m, today, tomorrow = self._setup(client)
+        t = ActionItem.objects.create(manager_id=m.id, description="Ship it", status="pending",
+                                      due_date=today.isoformat())
+        body = client.get("/events/").content.decode()
+        form = body[body.index(f'action="/todos/{t.id}/complete/"'):]
+        form = form[:form.index("</form>")]
+        assert 'name="csrfmiddlewaretoken"' in form and 'name="next" value="/events/"' in form
+        resp = client.post(f"/todos/{t.id}/complete/", {"next": "/events/"})
+        assert resp["Location"] == "/events/"
+        t.refresh_from_db()
+        assert t.status == "completed"
+        assert "Ship it" not in client.get("/events/").content.decode()
 
     def test_today_label_used_for_today(self, client):
         m, today, tomorrow = self._setup(client)
@@ -1865,6 +1915,18 @@ class TestTodosList:
         assert date.today().strftime("%m/%d/%y") in body
         assert "work you're holding" not in body
 
+    def test_overdue_sorts_above_starred(self, client):
+        from datetime import date, timedelta
+        from core.models import ActionItem
+        m = self._setup(client)
+        ActionItem.objects.create(description="StarredNoDate", manager_id=m.id, status="pending", starred=True)
+        ActionItem.objects.create(description="LateUnstarred", manager_id=m.id, status="pending",
+                                  due_date=(date.today() - timedelta(days=1)).isoformat())
+        ActionItem.objects.create(description="FutureUnstarred", manager_id=m.id, status="pending",
+                                  due_date=(date.today() + timedelta(days=1)).isoformat())
+        body = client.get("/todos/").content.decode()
+        assert body.index("LateUnstarred") < body.index("StarredNoDate") < body.index("FutureUnstarred")
+
     def test_add_form_has_quick_due_dates(self, client):
         self._setup(client)
         body = client.get("/todos/").content.decode()
@@ -1977,6 +2039,41 @@ class TestTodosAdd:
         self._login_as(client, "stranger_t@example.com")
         resp = client.post("/todos/add/", {"description": "X"})
         assert resp.status_code == 403
+
+
+@pytest.mark.django_db
+class TestTodosAddDoubleSubmit:
+    def _setup(self, client):
+        from django.contrib.auth import get_user_model
+        m = Manager.objects.create(username="dup_t", display_name="D", password_hash="x", email="dup_t@example.com")
+        client.force_login(get_user_model().objects.create_user(username="dup_t@example.com", email="dup_t@example.com", password="x"))
+        return m
+
+    def test_second_identical_add_within_window_is_ignored(self, client):
+        m = self._setup(client)
+        data = {"description": "Call Bob", "due_time": ""}
+        r1 = client.post("/todos/add/", data, HTTP_HX_REQUEST="true")
+        r2 = client.post("/todos/add/", data, HTTP_HX_REQUEST="true")
+        assert r1.status_code == r2.status_code == 200
+        assert ActionItem.objects.for_manager(m.id).filter(description="Call Bob").count() == 1
+        assert 'id="todo-form"' in r2.content.decode()  # form reset as on success
+
+    def test_same_text_after_window_or_after_completion_is_allowed(self, client):
+        from datetime import timedelta
+        from django.utils import timezone
+        m = self._setup(client)
+        ActionItem.objects.create(manager_id=m.id, description="Call Bob", status="pending",
+                                  created_at=timezone.now() - timedelta(seconds=60))
+        ActionItem.objects.create(manager_id=m.id, description="Email Ann", status="completed",
+                                  created_at=timezone.now())
+        client.post("/todos/add/", {"description": "Call Bob", "due_time": ""}, HTTP_HX_REQUEST="true")
+        client.post("/todos/add/", {"description": "Email Ann", "due_time": ""}, HTTP_HX_REQUEST="true")
+        assert ActionItem.objects.for_manager(m.id).filter(description="Call Bob").count() == 2
+        assert ActionItem.objects.for_manager(m.id).filter(description="Email Ann").count() == 2
+
+    def test_form_disables_submit_while_in_flight(self, client):
+        self._setup(client)
+        assert "hx-disabled-elt=\"find button[type='submit']\"" in client.get("/todos/").content.decode()
 
 
 @pytest.mark.django_db
@@ -2203,6 +2300,163 @@ class TestServerDateIsLocal:
         from django.conf import settings
         assert settings.TIME_ZONE == "America/New_York"
         assert os.environ.get("TZ") == settings.TIME_ZONE
+
+
+@pytest.mark.django_db
+class TestDueItems:
+    """core/services/due.py — the cross-model "what's due" feed."""
+
+    TODAY = None
+
+    def _seed(self, username="due_m"):
+        from datetime import date
+        from core.models import Decision, Delegation, Goal
+        m = Manager.objects.create(username=username, display_name="D", password_hash="x", email=f"{username}@example.com")
+        tm = TeamMember.objects.create(manager_id=m.id, name=f"Pat {username}")
+        t = date(2026, 6, 10)
+        iso = lambda days: date.fromordinal(t.toordinal() + days).isoformat()  # noqa: E731
+        Event.objects.create(manager_id=m.id, title="Past event", event_type="one_on_one", scheduled_date=iso(-1), scheduled_time="10:00", status="scheduled")
+        Event.objects.create(manager_id=m.id, title="Today event", event_type="one_on_one", team_member=tm, scheduled_date=iso(0), scheduled_time="09:00", status="scheduled")
+        Event.objects.create(manager_id=m.id, title="Cancelled event", event_type="one_on_one", scheduled_date=iso(0), scheduled_time="11:00", status="cancelled")
+        Event.objects.create(manager_id=m.id, title="Far event", event_type="one_on_one", scheduled_date=iso(8), scheduled_time="10:00", status="scheduled")
+        ActionItem.objects.create(manager_id=m.id, description="Late todo", status="pending", due_date=iso(-5))
+        ActionItem.objects.create(manager_id=m.id, description="Legacy todo", status="in_progress", due_date=iso(1))
+        ActionItem.objects.create(manager_id=m.id, description="Done todo", status="completed", due_date=iso(0))
+        ActionItem.objects.create(manager_id=m.id, description="Undated todo", status="pending")
+        from django.utils import timezone
+        ActionItem.objects.create(manager_id=m.id, description="Deleted todo", status="pending", due_date=iso(0), deleted_at=timezone.now())
+        Delegation.objects.create(manager_id=m.id, team_member=tm, task="Check deck", status="active", check_in_date=iso(7))
+        Delegation.objects.create(manager_id=m.id, team_member=tm, task="Done deleg", status="completed", check_in_date=iso(0))
+        Goal.objects.create(manager_id=m.id, team_member=tm, quarter="Q2 2026", description="Open goal", status=None, target_date=iso(3))
+        Goal.objects.create(manager_id=m.id, team_member=tm, quarter="Q2 2026", description="Met goal", status="met", target_date=iso(3))
+        Decision.objects.create(manager_id=m.id, title="Review pricing", status="active", review_date=iso(-2))
+        return m, t
+
+    def test_collects_open_dated_items_in_window(self):
+        from core.services.due import due_items
+        m, t = self._seed()
+        titles = [i["title"] for i in due_items(m.id, t)]
+        assert titles == ["Late todo", "Review pricing", "Today event", "Legacy todo", "Open goal", "Check deck"]
+
+    def test_groups_and_flags(self):
+        from core.services.due import due_items, group_due
+        m, t = self._seed()
+        groups = dict(group_due(due_items(m.id, t), t))
+        assert [i["title"] for i in groups["Overdue"]] == ["Late todo", "Review pricing"]
+        assert all(i["overdue"] for i in groups["Overdue"])
+        assert [i["title"] for i in groups["Today"]] == ["Today event"]
+        assert [i["title"] for i in groups["Tomorrow"]] == ["Legacy todo"]
+        assert [i["title"] for i in groups["This week"]] == ["Open goal", "Check deck"]
+        assert groups["Today"][0]["member_name"] == "Pat due_m"
+
+    def test_no_horizon_adds_later_group(self):
+        from core.services.due import due_items, group_due
+        m, t = self._seed()
+        groups = dict(group_due(due_items(m.id, t, horizon_days=None), t))
+        assert [i["title"] for i in groups["Later"]] == ["Far event"]
+        assert "Past event" not in [i["title"] for g in groups.values() for i in g]
+
+    def test_tenant_isolation_both_ways(self):
+        from core.services.due import due_items
+        m1, t = self._seed("due_a")
+        m2, _ = self._seed("due_b")
+        a = {(i["kind"], i["id"]) for i in due_items(m1.id, t)}
+        b = {(i["kind"], i["id"]) for i in due_items(m2.id, t)}
+        assert a and b and not (a & b)
+
+    def test_requires_manager(self):
+        from datetime import date
+        from core.services.due import due_items
+        with pytest.raises(ValueError):
+            due_items(None, date(2026, 6, 10))
+
+
+@pytest.mark.django_db
+class TestWeeklyReview:
+    """GET/POST /review/ — look back, slipped, coming up, reflection."""
+
+    def _setup(self, client, email="rv@example.com"):
+        from django.contrib.auth import get_user_model
+        m = Manager.objects.create(username=email.split("@")[0], display_name="R", password_hash="x", email=email)
+        u = get_user_model().objects.create_user(username=email, email=email, password="x")
+        client.force_login(u)
+        return m
+
+    def test_requires_login_and_manager(self, client):
+        assert client.get("/review/").status_code == 302
+        from django.contrib.auth import get_user_model
+        client.force_login(get_user_model().objects.create_user(username="n@x.com", email="n@x.com", password="x"))
+        assert client.get("/review/").status_code == 403
+
+    def test_sections(self, client):
+        from datetime import date, timedelta
+        from django.utils import timezone
+        from core.models import Delegation
+        m = self._setup(client)
+        tm = TeamMember.objects.create(manager_id=m.id, name="Sam")
+        t = date.today()
+        ActionItem.objects.create(manager_id=m.id, description="FinishedThis", status="completed", completed_at=timezone.now() - timedelta(days=2))
+        ActionItem.objects.create(manager_id=m.id, description="FinishedLongAgo", status="completed", completed_at=timezone.now() - timedelta(days=20))
+        ActionItem.objects.create(manager_id=m.id, description="SlippedThing", status="pending", due_date=(t - timedelta(days=1)).isoformat())
+        ActionItem.objects.create(manager_id=m.id, description="NextThing", status="pending", due_date=(t + timedelta(days=3)).isoformat())
+        Delegation.objects.create(manager_id=m.id, team_member=tm, task="HandedOff", status="completed", completed_at=timezone.now() - timedelta(days=1))
+        OneOnOneSession.objects.create(manager=m, team_member=tm, session_date=(t - timedelta(days=1)).isoformat(), status="completed")
+        body = client.get("/review/").content.decode()
+        done = body[body.index("Done in the last 7 days"):body.index("Slipped (")]
+        assert "FinishedThis" in done and "HandedOff" in done and "Sam" in done
+        assert "FinishedLongAgo" not in body
+        assert "Slipped (1)" in body
+        slipped = body[body.index("Slipped (1)"):body.index("Coming up in the next 7 days")]
+        assert "SlippedThing" in slipped and 'name="next" value="/review/"' in slipped
+        assert "NextThing" in body[body.index("Coming up in the next 7 days"):]
+
+    def test_reflection_creates_then_updates_one_entry(self, client):
+        from core.models import JournalEntry
+        m = self._setup(client)
+        r1 = client.post("/review/", {"content": "First draft"})
+        assert r1.status_code == 302 and r1["Location"] == "/review/"
+        client.post("/review/", {"content": "Second draft"})
+        entries = JournalEntry.objects.for_manager(m.id).filter(entry_type="weekly")
+        assert entries.count() == 1
+        assert entries.get().content == "Second draft" and entries.get().tags == "weekly-review"
+        assert "Second draft" in client.get("/review/").content.decode()
+
+    def test_never_overwrites_a_hand_written_weekly_entry(self, client):
+        from datetime import date
+        from core.models import JournalEntry
+        m = self._setup(client)
+        mine = JournalEntry.objects.create(manager_id=m.id, entry_date=date.today().isoformat(), entry_type="weekly", content="My own words")
+        client.post("/review/", {"content": "From the review page"})
+        mine.refresh_from_db()
+        assert mine.content == "My own words"
+        assert JournalEntry.objects.for_manager(m.id).filter(tags="weekly-review").count() == 1
+
+    def test_empty_reflection_is_not_saved(self, client):
+        from core.models import JournalEntry
+        m = self._setup(client)
+        client.post("/review/", {"content": "   "})
+        assert not JournalEntry.objects.for_manager(m.id).exists()
+
+    def test_tenant_isolation(self, client):
+        from datetime import date, timedelta
+        from core.models import JournalEntry
+        other = Manager.objects.create(username="rv_other", display_name="O", password_hash="x", email="rv_other@example.com")
+        ActionItem.objects.create(manager_id=other.id, description="TheirSlip", status="pending", due_date=(date.today() - timedelta(days=1)).isoformat())
+        JournalEntry.objects.create(manager_id=other.id, entry_date=date.today().isoformat(), entry_type="weekly", content="Their reflection", tags="weekly-review")
+        m = self._setup(client)
+        body = client.get("/review/").content.decode()
+        assert "TheirSlip" not in body and "Their reflection" not in body
+        client.post("/review/", {"content": "Mine"})
+        assert JournalEntry.objects.get(manager_id=other.id).content == "Their reflection"
+        assert JournalEntry.objects.get(manager_id=m.id).content == "Mine"
+
+    def test_sidebar_and_digest_link(self, client):
+        from core.services.digest import generate_weekly_digest
+        m = self._setup(client)
+        body = client.get("/review/").content.decode()
+        assert 'href="/review/"' in body and "Weekly Review" in body
+        _, html = generate_weekly_digest(m.id)
+        assert "https://manager-tool-django.onrender.com/review/" in html
 
 
 @pytest.mark.django_db
@@ -2552,6 +2806,18 @@ class TestTodosDelegate:
             due_date="2099-03-01",
         )
         return m, tm, ai
+
+    def test_promotion_keeps_due_time_and_linked_event_in_notes(self, client):
+        from core.models import Delegation
+        m, tm, ai = self._setup(client)
+        ev = Event.objects.create(manager_id=m.id, title="QBR", event_type="other",
+                                  scheduled_date="2099-03-01", scheduled_time="10:00", status="scheduled")
+        ai.due_time = "14:30"
+        ai.event = ev
+        ai.save()
+        client.post(f"/todos/{ai.id}/delegate/", {"team_member_id": tm.id}, HTTP_HX_REQUEST="true")
+        d = Delegation.objects.for_manager(m.id).get()
+        assert d.notes == "Promoted from To Do. Due time: 14:30. Linked event: QBR (2099-03-01)."
 
     def test_get_returns_member_picker(self, client):
         m, tm, ai = self._setup(client)
@@ -4526,6 +4792,18 @@ class TestDigestService:
         _, html = generate_weekly_digest(m.id)
         pending = html[html.index("Pending Actions"):]
         assert "DatedFuture" in pending
+
+    def test_digest_pending_heading_shows_full_count(self):
+        """The heading counted a [:10] slice, so it never said more than 10."""
+        from core.services.digest import generate_weekly_digest
+        m = self._seed()  # seeds 1 overdue open to-do
+        for i in range(14):
+            ActionItem.objects.create(manager_id=m.id, description=f"Open{i}", status="pending")
+        _, html = generate_weekly_digest(m.id)
+        section = html[html.index("Pending Actions"):]
+        section = section[:section.index("</ul>")]
+        assert "Pending Actions (15)" in section
+        assert section.count("<li>") == 10
 
     def test_generate_weekly_digest_empty_manager(self):
         from core.services.digest import generate_weekly_digest
@@ -7749,6 +8027,21 @@ class TestInbox:
         assert d.title == "Adopt trunk-based dev"
         assert d.context == "ctx here"
 
+    def test_triage_to_todo_offers_set_due_date(self, client):
+        m = self._manager("tdd")
+        self._login_as(client, m.email)
+        a = self._item(m, body="renew contract")
+        body = client.post(f"/inbox/{a.id}/triage/", {"target": "todo"}).content.decode()
+        todo = ActionItem.objects.for_manager(m.id).get()
+        assert "Added to To Do." in body
+        assert f'href="/todos/{todo.id}/edit/"' in body
+        b = self._item(m, body="just a thought")
+        body = client.post(f"/inbox/{b.id}/triage/", {"target": "journal"}).content.decode()
+        assert "Set a due date" not in body
+        # A repeat (double tap) creates nothing and offers no link.
+        body = client.post(f"/inbox/{a.id}/triage/", {"target": "todo"}).content.decode()
+        assert "Set a due date" not in body
+
     def test_triage_to_note_with_member(self, client):
         from core.models import RunningNote
         m = self._manager("tn")
@@ -9486,6 +9779,22 @@ class TestDataExport:
         names = [r["name"] for r in data["team_members"]]
         assert "MINE" in names
         assert "THEIRS" not in names
+
+    def test_export_leaves_out_soft_deleted_rows(self, client):
+        """Owner decision: deleted-but-restorable to-dos and team members
+        are gone from the manager's view, so not in the export either."""
+        import json
+        from django.utils import timezone
+        m = self._setup(client)
+        ActionItem.objects.create(manager_id=m.id, description="KeptTodo", status="pending")
+        ActionItem.objects.create(manager_id=m.id, description="DeletedTodo", status="pending", deleted_at=timezone.now())
+        TeamMember.objects.create(name="KeptPerson", manager_id=m.id)
+        TeamMember.objects.create(name="DeletedPerson", manager_id=m.id, deleted_at=timezone.now())
+        data = json.loads(client.get("/export/").content)
+        todos = [r["description"] for r in data["action_items"]]
+        people = [r["name"] for r in data["team_members"]]
+        assert todos == ["KeptTodo"]
+        assert people == ["KeptPerson"]
 
     def test_export_omits_config_secrets(self, client):
         import json

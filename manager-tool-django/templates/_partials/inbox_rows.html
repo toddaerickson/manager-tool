@@ -1,3 +1,9 @@
+{% if created_todo_id %}
+<div class="mb-3 rounded-md border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-800 flex items-center justify-between gap-3" role="status">
+  <span>Added to To Do.</span>
+  <a href="{% url 'todos-edit' created_todo_id %}" class="font-medium text-accent-700 hover:underline">Set a due date →</a>
+</div>
+{% endif %}
 {% if items %}
 <div class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
   {% for item in items %}

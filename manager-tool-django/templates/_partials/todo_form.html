@@ -17,6 +17,7 @@ due_time dropdown added next to due_date.
       hx-post="{% url 'todos-add' %}{% if show_delegated %}?delegated=1{% endif %}"
       hx-target="#todo-form-wrap"
       hx-swap="innerHTML"
+      hx-disabled-elt="find button[type='submit']"
       class="space-y-3">
   {% csrf_token %}
 

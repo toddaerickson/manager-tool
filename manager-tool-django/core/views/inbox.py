@@ -48,7 +48,7 @@ def _page_context(manager):
     }
 
 
-def _rows_response(request, manager, *, status=200):
+def _rows_response(request, manager, *, status=200, created_todo_id=None):
     """Render the triage row list AND out-of-band refresh the sidebar badge.
 
     Every triage (file or dismiss) changes the pending count, but the badge
@@ -62,6 +62,9 @@ def _rows_response(request, manager, *, status=200):
         **_page_context(manager),
         "count": _pending(manager.id).count(),
         "oob_badge": True,
+        # Set right after filing to To Do: the fragment offers "Set a due
+        # date" (an inbox item becomes an undated to-do otherwise).
+        "created_todo_id": created_todo_id,
     }
     return render(request, "_partials/inbox_rows.html", ctx, status=status)
 
@@ -223,6 +226,9 @@ def inbox_triage(request, item_id: int):
     # Audit + re-render AFTER the txn commits: log_mutation is a separate,
     # fire-and-forget write, so a failure there can't abort the committed
     # triage/dismiss or surface as a 500.
+    created_todo_id = None
     if audit is not None:
         log_mutation(mid, *audit)
-    return _rows_response(request, manager)
+        if audit[1] == "ActionItem":
+            created_todo_id = audit[2]
+    return _rows_response(request, manager, created_todo_id=created_todo_id)

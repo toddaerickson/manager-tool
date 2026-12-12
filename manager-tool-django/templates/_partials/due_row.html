@@ -1,0 +1,27 @@
+{% load mt_extras %}
+{% comment %}
+One non-event item in a "what's due" list (Upcoming, Weekly Review).
+`it` is a dict from core/services/due.py. The type is a text chip (never
+colour alone). To-dos carry a Done button: a plain form that returns to
+the page it was on via `next` (todos._plain_post_redirect, same-site only).
+{% endcomment %}
+<div class="grid grid-cols-12 gap-3 px-3 py-1.5 items-start hover:bg-slate-50">
+  <div class="col-span-2 text-sm tabular-nums {% if it.overdue %}text-red-700 font-semibold{% else %}text-slate-700{% endif %}">
+    {% if it.overdue %}{{ it.date_iso|mmddyy }}<span class="sr-only"> (overdue)</span>{% else %}{{ it.time|default:"" }}{% endif %}
+  </div>
+  <div class="col-span-7 min-w-0">
+    <span class="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600 align-middle">{{ it.kind_label }}</span>
+    <a href="{{ it.url }}" class="font-medium break-words hover:underline">{% if it.starred %}★ {% endif %}{{ it.title }}</a>
+    {% if it.member_name %}<div class="text-xs text-slate-500 mt-0.5">{{ it.member_name }}</div>{% endif %}
+  </div>
+  <div class="col-span-3 flex justify-end">
+    {% if it.kind == "todo" %}
+    <form method="post" action="{% url 'todos-complete' it.id %}">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button type="submit" aria-label="Mark to-do done: {{ it.title }}"
+              class="inline-flex items-center min-h-11 sm:min-h-7 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">Done</button>
+    </form>
+    {% endif %}
+  </div>
+</div>

@@ -7,7 +7,7 @@
   <header class="mb-6 flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-semibold">Upcoming</h1>
-      <p class="text-sm text-slate-500 mt-1">Scheduled events from today onward</p>
+      <p class="text-sm text-slate-500 mt-1">Everything due: events, to-dos, check-ins, goals and decision reviews</p>
     </div>
     <a href="{% url 'events-schedule' %}"
        class="bg-accent-700 text-white text-sm px-4 py-2 rounded hover:bg-accent-800">
@@ -15,18 +15,23 @@
     </a>
   </header>
 
-  {% if not any_events %}
+  {% if not any_items %}
     <p class="text-sm text-slate-500">
-      Nothing scheduled. <a href="{% url 'events-schedule' %}" class="underline">Schedule one</a>.
+      Nothing due. <a href="{% url 'events-schedule' %}" class="underline">Schedule an event</a>
+      or <a href="{% url 'todos' %}" class="underline">add a to-do</a>.
     </p>
   {% else %}
     <div class="space-y-6">
-      {% for label, events in groups %}
+      {% for label, items in groups %}
       <section>
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">{{ label }}</h2>
+        <h2 class="text-xs font-semibold uppercase tracking-wider {% if label == 'Overdue' %}text-red-700{% else %}text-slate-500{% endif %} mb-2">{{ label }}</h2>
         <div class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
-          {% for ev in events %}
-            {% include "_partials/event_row.html" with ev=ev %}
+          {% for it in items %}
+            {% if it.kind == "event" %}
+              {% include "_partials/event_row.html" with ev=it.event %}
+            {% else %}
+              {% include "_partials/due_row.html" with it=it %}
+            {% endif %}
           {% endfor %}
         </div>
       </section>
