@@ -6,7 +6,7 @@ certifi==2026.4.22
 cffi==2.0.0
 charset-normalizer==3.4.7
 cryptography==47.0.0
-Django==5.1.15
+Django==5.2.20
 django-allauth==65.16.1
 django-environ==0.13.0
 django-htmx==1.27.0
