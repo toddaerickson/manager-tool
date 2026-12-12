@@ -32,7 +32,7 @@ requests==2.33.1
 ruff==0.15.12
 sentry-sdk==2.58.0
 six==1.17.0
-sqlparse==0.5.5
+sqlparse==0.6.0
 typing_extensions==4.15.0
 urllib3==2.6.3
 whitenoise==6.12.0
