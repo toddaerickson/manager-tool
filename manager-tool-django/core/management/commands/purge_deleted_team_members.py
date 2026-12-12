@@ -1,5 +1,10 @@
 """Hard-delete TeamMember rows that were soft-deleted more than 30 days
-ago (the undo window has expired).
+ago, and to-dos soft-deleted more than 1 day ago (both undo windows
+have expired).
+
+The To Do page also purges expired to-dos when it loads; this cron is
+what guarantees a deleted to-do is really gone for a manager who
+doesn't open that page.
 
 Wired to a Render Cron in Phase 6. Idempotent — safe to run repeatedly.
 """
@@ -12,10 +17,11 @@ from django.utils import timezone
 
 from core.models import KnownPerson, TeamMember, TeamMemberManager
 from core.services.audit import log_mutation
+from core.services.purge import expired_todos, purge_expired_todos
 
 
 class Command(BaseCommand):
-    help = "Hard-delete TeamMember rows soft-deleted >30 days ago."
+    help = "Hard-delete TeamMembers soft-deleted >30 days ago and to-dos >1 day ago."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -30,6 +36,9 @@ class Command(BaseCommand):
         if opts["dry_run"]:
             self.stdout.write(
                 f"DRY-RUN: would hard-delete {qs.count()} TeamMember row(s)"
+            )
+            self.stdout.write(
+                f"DRY-RUN: would hard-delete {expired_todos().count()} to-do row(s)"
             )
             return
 
@@ -54,6 +63,8 @@ class Command(BaseCommand):
                 )
             qs.delete()
         self.stdout.write(f"Hard-deleted {len(rows)} TeamMember row(s)")
+        self.stdout.write(f"Hard-deleted {purge_expired_todos()} to-do row(s)")
+
 
 
 def tombstone_former_direct(tm):

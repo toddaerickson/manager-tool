@@ -138,7 +138,7 @@ def generate_weekly_digest(manager_id):
     # Overdue action items
     if overdue:
         sections.append(
-            f"<h3 style='color:#cc0000'>Overdue Action Items "
+            f"<h3 style='color:#cc0000'>Overdue to-dos "
             f"({overdue.count()})</h3><ul>"
         )
         for a in overdue:
@@ -175,7 +175,7 @@ def generate_weekly_digest(manager_id):
 
     # Pending action items
     if pending:
-        sections.append(f"<h3>Pending Actions ({pending_total})</h3><ul>")
+        sections.append(f"<h3>Open to-dos ({pending_total})</h3><ul>")
         for a in pending:
             due = f" (due {h(a.due_date)})" if a.due_date else ""
             sections.append(f"<li>{h(a.description)}{due}</li>")

@@ -316,6 +316,7 @@ def _exercise_orm() -> None:
     _exercise_privacy_names(m1, m2)
     _exercise_event_delete_unlinks_children(m1)
     _exercise_due_feed_and_weekly_review(m1, m2)
+    _exercise_cron_purges_expired_todos(m1, m2)
 
 
 def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
@@ -410,7 +411,7 @@ def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
         due_date="2099-06-01",
     )
     _, html = generate_weekly_digest(m1.id)
-    assert "smoke dated digest" in html[html.index("Pending Actions"):], \
+    assert "smoke dated digest" in html[html.index("Open to-dos"):], \
         "dated in_progress to-do missing from the digest's pending top 10 on PG"
     for t in undated + [dated]:
         t.delete()
@@ -635,6 +636,62 @@ def _exercise_event_delete_unlinks_children(manager) -> None:
     fb.delete()
 
 
+def _exercise_cron_purges_expired_todos(m1, m2) -> None:
+    """The nightly purge cron hard-deletes to-dos past the 1-day undo
+    window for every manager. deleted_at is a naive TIMESTAMP on PG, so
+    prove the aware cutoff compares correctly there, that only expired
+    rows go, and that a failure mid-purge leaves neither an audit row
+    nor a missing to-do (audit + delete are one transaction)."""
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    from django.core.management import call_command
+    from django.utils import timezone
+
+    from core.models import ActionItem, AuditLog
+    import core.services.purge as purge_mod
+
+    _step("purge cron hard-deletes expired to-dos for all managers (PG)")
+    old = timezone.now() - timedelta(days=2)
+    gone1 = ActionItem.objects.create(manager_id=m1.id, description="smoke purge m1",
+                                      status="pending", deleted_at=old)
+    gone2 = ActionItem.objects.create(manager_id=m2.id, description="smoke purge m2",
+                                      status="pending", deleted_at=old)
+    recent = ActionItem.objects.create(
+        manager_id=m1.id, description="smoke purge recent", status="pending",
+        deleted_at=timezone.now() - timedelta(hours=1))
+
+    # Forced failure on the second audit write: nothing may be deleted
+    # and the first audit row must roll back with it.
+    audits_before = AuditLog.objects.filter(entity_type="ActionItem", action="delete").count()
+    real = purge_mod.log_mutation
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("forced purge failure")
+        return real(*args, **kwargs)
+
+    with patch.object(purge_mod, "log_mutation", flaky):
+        try:
+            purge_mod.purge_expired_todos()
+            raise AssertionError("forced failure did not raise")
+        except RuntimeError:
+            pass
+    assert ActionItem.objects.filter(pk__in=[gone1.pk, gone2.pk]).count() == 2, \
+        "partial purge on PG: a to-do was deleted although the purge failed"
+    assert AuditLog.objects.filter(entity_type="ActionItem", action="delete").count() == audits_before, \
+        "orphan audit row left by a failed purge"
+
+    call_command("purge_deleted_team_members")
+    assert not ActionItem.objects.filter(pk__in=[gone1.pk, gone2.pk]).exists(), \
+        "expired to-dos survived the cron on PG"
+    assert ActionItem.objects.filter(pk=recent.pk).exists(), \
+        "to-do still inside its undo window was purged"
+    ActionItem.objects.filter(pk=recent.pk).delete()
+
+
 def _exercise_due_feed_and_weekly_review(m1, m2) -> None:
     """core/services/due.py aggregates five models with TEXT-date bounds,
     and /review/ filters naive TIMESTAMPs against an aware cutoff — both
@@ -706,7 +763,7 @@ def _exercise_due_feed_and_weekly_review(m1, m2) -> None:
     made += extra
     open_total = ActionItem.objects.active_for_manager(m1.id).filter(status__in=ActionItem.OPEN_STATUSES).count()
     _, html = generate_weekly_digest(m1.id)
-    assert f"Pending Actions ({open_total})" in html, "digest pending count capped/wrong on PG"
+    assert f"Open to-dos ({open_total})" in html, "digest pending count capped/wrong on PG"
 
     mine.delete()
     for row in made:

@@ -182,6 +182,71 @@
   </div>
 
   <script>
+    // Keep keyboard focus in place across HTMX swaps. When the focused
+    // control (e.g. a to-do's Done button) is inside the region being
+    // replaced, it goes away with it and focus drops to <body>, throwing
+    // a keyboard or screen-reader user back to the top of the page.
+    // After the swap, focus the same control if it still exists (same
+    // id), else the same control in the same row if the row was
+    // re-rendered (star re-sorts the list), else the matching control
+    // on the next (or previous) row, else the surrounding container.
+    (function() {
+      const FOCUSABLE = 'button:not([disabled]), a[href], input:not([type=hidden]), select, textarea';
+      let pending = null;
+      document.addEventListener('htmx:beforeSwap', function(evt) {
+        const target = evt.detail.target;
+        const active = document.activeElement;
+        pending = null;
+        if (!target || !active || active === document.body || !target.contains(active)) return;
+        const label = active.getAttribute('aria-label') || '';
+        // The row the control sits in, if it has an id and lies inside
+        // the swapped region (a re-sorted list re-renders the same row).
+        const row = active.parentElement && active.parentElement.closest('[id]');
+        const inRow = row && row !== target && target.contains(row);
+        pending = {
+          rowId: inRow ? row.id : null,
+          rowIndex: inRow ? [...row.querySelectorAll(FOCUSABLE)].indexOf(active) : -1,
+          active: active,
+          activeId: active.id || null,
+          region: target,
+          // Same kind of control on a neighbouring row: match on the
+          // aria-label prefix ("Mark complete: ..."), else first focusable.
+          labelPrefix: label.includes(':') ? label.split(':')[0] + ':' : null,
+          next: target.nextElementSibling,
+          prev: target.previousElementSibling,
+          parent: target.parentElement,
+        };
+      });
+      function pick(row, prefix) {
+        if (!row || !row.isConnected) return null;
+        if (prefix) {
+          const m = [...row.querySelectorAll('[aria-label]')]
+            .find(function(el) { return el.getAttribute('aria-label').startsWith(prefix); });
+          if (m) return m;
+        }
+        return row.querySelector(FOCUSABLE);
+      }
+      document.addEventListener('htmx:afterSettle', function() {
+        if (!pending) return;
+        const p = pending;
+        pending = null;
+        const now = document.activeElement;
+        if (now && now !== document.body && now.isConnected) return;
+        let el = p.activeId ? document.getElementById(p.activeId) : null;
+        if (!el && p.region.isConnected && p.region.contains(p.active)) el = p.active;
+        if (!el && p.rowId) {
+          const row = document.getElementById(p.rowId);
+          if (row) el = row.querySelectorAll(FOCUSABLE)[p.rowIndex] || row.querySelector(FOCUSABLE);
+        }
+        if (!el) el = pick(p.next, p.labelPrefix) || pick(p.prev, p.labelPrefix);
+        if (!el && p.region.isConnected) el = p.region.querySelector(FOCUSABLE) || p.region;
+        if (!el && p.parent && p.parent.isConnected) el = p.parent;
+        if (!el) return;
+        if (!el.matches(FOCUSABLE) && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+        el.focus({ preventScroll: true });
+      });
+    })();
+
     // Show/hide backdrop when sidebar toggles
     const sidebar = document.getElementById('sidebar');
     const backdrop = document.getElementById('sidebar-backdrop');
