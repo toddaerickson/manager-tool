@@ -739,6 +739,64 @@ class TestTeamMembersRestore:
 
 
 @pytest.mark.django_db
+class TestPurgeExpiredTodosCron:
+    """The nightly purge cron also hard-deletes to-dos past the 1-day
+    undo window, for every manager, without anyone opening /todos/."""
+
+    def _mgr(self, name):
+        return Manager.objects.create(
+            username=name, display_name=name, password_hash="x",
+            email=f"{name}@example.com",
+        )
+
+    def test_cron_purges_expired_todos_for_every_manager(self):
+        from datetime import timedelta
+        from django.core.management import call_command
+        from django.utils import timezone
+        from core.models import ActionItem
+        a, b = self._mgr("purge_a"), self._mgr("purge_b")
+        old = timezone.now() - timedelta(days=2)
+        gone_a = ActionItem.objects.create(description="old A", manager_id=a.id,
+                                           status="pending", deleted_at=old)
+        gone_b = ActionItem.objects.create(description="old B", manager_id=b.id,
+                                           status="pending", deleted_at=old)
+        recent = ActionItem.objects.create(
+            description="recent", manager_id=a.id, status="pending",
+            deleted_at=timezone.now() - timedelta(hours=2))
+        live = ActionItem.objects.create(description="live", manager_id=a.id, status="pending")
+        call_command("purge_deleted_team_members")
+        remaining = set(ActionItem.objects.values_list("pk", flat=True))
+        assert gone_a.pk not in remaining and gone_b.pk not in remaining
+        assert {recent.pk, live.pk} <= remaining
+        rows = AuditLog.objects.filter(entity_type="ActionItem", action="delete", actor_type="system")
+        assert {(r.manager_id, r.entity_id) for r in rows} == {(a.id, gone_a.pk), (b.id, gone_b.pk)}
+
+    def test_dry_run_keeps_expired_todos(self):
+        from datetime import timedelta
+        from django.core.management import call_command
+        from django.utils import timezone
+        from core.models import ActionItem
+        a = self._mgr("purge_dry")
+        t = ActionItem.objects.create(description="old", manager_id=a.id, status="pending",
+                                      deleted_at=timezone.now() - timedelta(days=2))
+        call_command("purge_deleted_team_members", "--dry-run")
+        assert ActionItem.objects.filter(pk=t.pk).exists()
+
+    def test_page_load_purges_only_own_rows(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from core.models import ActionItem
+        from core.services.purge import purge_expired_todos
+        a, b = self._mgr("purge_own_a"), self._mgr("purge_own_b")
+        old = timezone.now() - timedelta(days=2)
+        ta = ActionItem.objects.create(description="A", manager_id=a.id, status="pending", deleted_at=old)
+        tb = ActionItem.objects.create(description="B", manager_id=b.id, status="pending", deleted_at=old)
+        assert purge_expired_todos(a.id) == 1
+        assert not ActionItem.objects.filter(pk=ta.pk).exists()
+        assert ActionItem.objects.filter(pk=tb.pk).exists()
+
+
+@pytest.mark.django_db
 class TestPurgeDeletedTeamMembers:
     """Phase 5.1b: management command hard-deletes soft-deleted rows
     older than the undo window."""
@@ -2819,6 +2877,15 @@ class TestTodosDelegate:
         d = Delegation.objects.for_manager(m.id).get()
         assert d.notes == "Promoted from To Do. Due time: 14:30. Linked event: QBR (2099-03-01)."
 
+    def test_promotion_keeps_star_in_notes(self, client):
+        from core.models import Delegation
+        m, tm, ai = self._setup(client)
+        ai.starred = True
+        ai.save()
+        client.post(f"/todos/{ai.id}/delegate/", {"team_member_id": tm.id}, HTTP_HX_REQUEST="true")
+        d = Delegation.objects.for_manager(m.id).get()
+        assert d.notes == "Promoted from To Do. Starred."
+
     def test_get_returns_member_picker(self, client):
         m, tm, ai = self._setup(client)
         body = client.get(f"/todos/{ai.id}/delegate/").content.decode()
@@ -4790,7 +4857,7 @@ class TestDigestService:
             manager_id=m.id, description="DatedFuture", due_date="2099-06-01", status="pending",
         )
         _, html = generate_weekly_digest(m.id)
-        pending = html[html.index("Pending Actions"):]
+        pending = html[html.index("Open to-dos"):]
         assert "DatedFuture" in pending
 
     def test_digest_pending_heading_shows_full_count(self):
@@ -4800,9 +4867,9 @@ class TestDigestService:
         for i in range(14):
             ActionItem.objects.create(manager_id=m.id, description=f"Open{i}", status="pending")
         _, html = generate_weekly_digest(m.id)
-        section = html[html.index("Pending Actions"):]
+        section = html[html.index("Open to-dos"):]
         section = section[:section.index("</ul>")]
-        assert "Pending Actions (15)" in section
+        assert "Open to-dos (15)" in section
         assert section.count("<li>") == 10
 
     def test_generate_weekly_digest_empty_manager(self):

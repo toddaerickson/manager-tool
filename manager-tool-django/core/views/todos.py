@@ -15,7 +15,6 @@ from django.views.decorators.http import require_http_methods
 
 from core.models import (
     ActionItem,
-    ActionItemManager,
     Delegation,
     TeamMember,
 )
@@ -23,6 +22,7 @@ from core.forms import (
     ActionItemForm,
 )
 from core.services.audit import log_mutation
+from core.services.purge import purge_expired_todos
 from core.views._common import _require_manager
 
 # ============================================================
@@ -160,19 +160,9 @@ def todos_list(request):
     manager, err = _require_manager(request)
     if err:
         return err
-    # Opportunistic purge: hard-delete rows whose 1-day undo window has
-    # expired. Mirrors the purge_deleted_team_members cron, including the
-    # per-row actor="system" audit entry — the loop only runs when a row
-    # actually expired, so the page-load cost is one usually-empty query.
-    cutoff = timezone.now() - timedelta(days=ActionItemManager.UNDO_WINDOW_DAYS)
-    expired = ActionItem.objects.for_manager(manager.id).filter(
-        deleted_at__lt=cutoff,
-    )
-    for t in expired:
-        log_mutation(manager.id, "delete", "ActionItem", t.id,
-                     f"Purged expired deleted to-do: {t.description[:60]}",
-                     actor="system")
-    expired.delete()
+    # Opportunistic purge of this manager's to-dos past the 1-day undo
+    # window (the nightly purge cron does the same for everyone).
+    purge_expired_todos(manager.id)
     show_delegated = _show_delegated(request)
     return render(request, "todos.html", {
         **_list_context(manager.id, show_delegated),
@@ -420,9 +410,11 @@ def todos_edit(request, todo_id: int):
 
 
 def _promotion_notes(t) -> str:
-    """Delegation has no due-time or event fields, so carry them in the
+    """Delegation has no star, due-time or event fields, so carry them in the
     notes rather than lose them. The prefix stays "Promoted from To Do"."""
     parts = ["Promoted from To Do"]
+    if t.starred:
+        parts.append("Starred")
     if t.due_time:
         parts.append(f"Due time: {t.due_time}")
     if t.event_id and t.event is not None:
