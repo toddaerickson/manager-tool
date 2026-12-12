@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% load mt_extras %}
+
+{% block title %}Weekly Review — Manager Tool{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl">
+  <header class="mb-6">
+    <h1 class="text-2xl font-semibold">Weekly Review</h1>
+    <p class="text-sm text-slate-500 mt-1">Look back at the last 7 days, catch what slipped, and set up next week. Week of {{ week_of|mmddyy }}.</p>
+  </header>
+
+  <section class="mb-6" aria-labelledby="rv-done">
+    <h2 id="rv-done" class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Done in the last 7 days</h2>
+    {% if done_todos or done_delegations or meetings or decisions %}
+    <ul class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100 text-sm">
+      {% for m in meetings %}
+      <li class="flex items-center gap-2 px-3 py-1.5"><span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600">1:1</span>
+        <a href="{% url 'meetings-detail' m.id %}" class="min-w-0 break-words hover:underline">{{ m.team_member.name }}</a>
+        <span class="ml-auto text-xs text-slate-500 tabular-nums">{{ m.session_date|mmddyy }}</span></li>
+      {% endfor %}
+      {% for t in done_todos %}
+      <li class="flex items-center gap-2 px-3 py-1.5"><span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600">To-do</span>
+        <span class="min-w-0 break-words">{{ t.description }}</span>
+        <span class="ml-auto text-xs text-slate-500 tabular-nums">{{ t.completed_local|date:"m/d/y" }}</span></li>
+      {% endfor %}
+      {% for d in done_delegations %}
+      <li class="flex items-center gap-2 px-3 py-1.5"><span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Delegation</span>
+        <a href="{% url 'delegations-edit' d.id %}" class="min-w-0 break-words hover:underline">{{ d.task }}</a>
+        {% if d.team_member %}<span class="text-xs text-slate-500">{{ d.team_member.name }}</span>{% endif %}</li>
+      {% endfor %}
+      {% for d in decisions %}
+      <li class="flex items-center gap-2 px-3 py-1.5"><span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Decision</span>
+        <a href="{% url 'decisions-edit' d.id %}" class="min-w-0 break-words hover:underline">{{ d.title }}</a>
+        <span class="ml-auto text-xs text-slate-500">{{ d.status|capfirst }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-sm text-slate-500">Nothing recorded as done this week yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="mb-6" aria-labelledby="rv-slipped">
+    <h2 id="rv-slipped" class="text-xs font-semibold uppercase tracking-wider {% if slipped %}text-red-700{% else %}text-slate-500{% endif %} mb-2">Slipped ({{ slipped|length }})</h2>
+    {% if slipped %}
+    <div class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+      {% for it in slipped %}{% include "_partials/due_row.html" with it=it %}{% endfor %}
+    </div>
+    <p class="text-xs text-slate-500 mt-1">Finish it, move its date, or drop it — open the item to change it.</p>
+    {% else %}
+    <p class="text-sm text-slate-500">Nothing overdue.</p>
+    {% endif %}
+  </section>
+
+  <section class="mb-6" aria-labelledby="rv-next">
+    <h2 id="rv-next" class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Coming up in the next 7 days</h2>
+    {% if coming %}
+    {% for label, rows in coming %}
+    <h3 class="text-xs font-medium text-slate-600 mt-3 mb-1">{{ label }}</h3>
+    <div class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+      {% for it in rows %}{% include "_partials/due_row.html" with it=it %}{% endfor %}
+    </div>
+    {% endfor %}
+    {% else %}
+    <p class="text-sm text-slate-500">Nothing due in the next 7 days.</p>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="rv-reflect" class="bg-white border border-slate-200 rounded-md px-4 py-4">
+    <h2 id="rv-reflect" class="text-sm font-semibold text-slate-800">Reflection</h2>
+    <p class="text-xs text-slate-500 mt-0.5 mb-2">Saved to your journal as this week's weekly reflection. Saving again this week updates it.</p>
+    <form method="post" action="{% url 'weekly-review' %}" class="space-y-2">
+      {% csrf_token %}
+      <label for="rv-content" class="sr-only">Weekly reflection</label>
+      <textarea id="rv-content" name="content" rows="8" maxlength="10000"
+                placeholder="Wins this week…&#10;What slipped, and why…&#10;My focus for next week…"
+                class="w-full rounded border border-slate-300 px-3 py-2 text-sm">{{ entry.content|default:"" }}</textarea>
+      <div class="flex items-center justify-between">
+        {% if entry %}<a href="{% url 'journal-edit' entry.id %}" class="text-sm text-slate-600 underline">Open in journal</a>{% else %}<span></span>{% endif %}
+        <button type="submit" class="bg-accent-700 text-white text-sm px-4 py-2 rounded hover:bg-accent-800">Save reflection</button>
+      </div>
+    </form>
+    {% if last_week %}
+    <details class="mt-3">
+      <summary class="text-sm text-slate-600 cursor-pointer select-none">Last week's reflection</summary>
+      <p class="mt-2 text-sm text-slate-700 whitespace-pre-line">{{ last_week.content }}</p>
+    </details>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -87,14 +87,18 @@ A private management coaching journal and team management platform that makes yo
 - Self-assessment trends over time
 - CSV export for meetings, feedback, goals
 
-### Upcoming (one screen, four streams)
-A single page aggregating items due in the next 7 days from four sources:
-- **Events** scheduled (1:1s, check-ins, coaching sessions, quarterly reviews)
-- **Action items** with `due_date` ≤ today + 7
-- **Delegations** with `check_in_date` ≤ today + 7 (status = active)
-- **Goals** with `target_date` ≤ today + 7 (status = not_started or in_progress)
+### Upcoming (everything due, one timeline)
+`/events/` lists everything with a date on it, from five sources:
+- **Events** scheduled from today on (1:1s, check-ins, coaching sessions, quarterly reviews)
+- **To-dos** that are open and have a `due_date`
+- **Delegation check-ins** (status = active)
+- **Goals** with a `target_date` that aren't finished (met / exceeded / partially met / not met drop off)
+- **Decision reviews** (status = active, with a `review_date`)
 
-Plus an **Overdue** group above that — past-due items in the same four streams so they don't silently disappear. Each row carries a text chip (`EVENT / TODO / CHECK-IN / GOAL`) — never color-only, WCAG 1.4.1 compliant. Date-grouped: Overdue → Today → Tomorrow → "Wed May 7" → ...
+Past-due items sit in an **Overdue** group at the top so they don't silently disappear; then one group per day. Each row carries a text chip (`EVENT / TO-DO / CHECK-IN / GOAL / DECISION`), never color alone, and to-dos have a Done button in the row. The dashboard shows a **Due today & tomorrow** card from the same feed.
+
+### Weekly Review (`/review/`)
+One page for the end of the week: what got done in the last 7 days (to-dos, delegations, 1:1s, decisions), what **slipped** (overdue), and what's **coming up** in the next 7 days. A reflection box saves to the journal as this week's weekly entry (tagged `weekly-review`); saving again the same week updates it rather than adding a second one. The Monday digest links to it.
 
 ### Recurring Events (weekly + monthly + quarterly)
 Schedule Event has an always-visible Repeats selector. Pick None / Weekly / Monthly / Quarterly + an end date; a live preview shows the next 4 occurrences. On submit, the parent + N children are materialized atomically — never an orphan parent. Defaults: 12 weekly / 12 monthly / 8 quarterly occurrences (server-capped at 32 hard).
@@ -104,6 +108,7 @@ Schedule Event has an always-visible Repeats selector. Pick None / Weekly / Mont
 ### Actions, Feedback & Goals
 - Action item tracking with inline add form, overdue warnings, and badge counts in sidebar ("To Do · 3 overdue")
 - Check-off-first To Do list: a round checkbox completes a to-do (Undo under "Done today"); delete lives on the to-do's page and is recoverable for a day
+- To Do sorts overdue first, then starred; a double-clicked Add creates one to-do, not two
 - **Done archive** (`/todos/done/`): every completed to-do, grouped by day, searchable, with Reopen; meeting pages complete or reopen their linked to-dos in place
 - SBI framework feedback (Situation → Behavior → Impact) with edit/delete
 - Quarterly goal tracking with OKR-style key results, optional `target_date`, inline add/update/delete
@@ -211,7 +216,8 @@ Manager Tool                            ← (no emoji; flush-top)
 
 MANAGER
   Dashboard
-  Upcoming                              ← four-stream aggregator + Overdue
+  Upcoming                              ← everything due + Overdue
+  Weekly Review                         ← done / slipped / coming up + reflection
   Manager Journal
   Schedule Event                        ← + recurring events
   To Do                                 ← badge "· N overdue" only when N > 0

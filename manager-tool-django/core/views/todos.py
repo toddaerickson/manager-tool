@@ -49,8 +49,8 @@ def _pending_rows(manager_id: int, show_delegated: bool) -> list:
     date order — because SQL NULL ordering differs between SQLite and
     PG.
     """
-    # localdate, not date.today(): the server clock is UTC, so after
-    # ~7pm Eastern date.today() is tomorrow and due-today rows show overdue.
+    # Local calendar date (America/New_York). Same as date.today() in a
+    # Django process (settings set TZ), but doesn't depend on that.
     today_iso = timezone.localdate().isoformat()
     flag_qs = "?delegated=1" if show_delegated else ""
     rows = []
@@ -88,7 +88,11 @@ def _pending_rows(manager_id: int, show_delegated: bool) -> list:
                 "member_name": d.team_member.name if d.team_member else "—",
                 "edit_url": reverse("delegations-edit", args=[d.id]),
             })
+    # Overdue first (owner decision 2026-12-11: late work must not hide
+    # under starred items), then starred, then by date/time. Merged
+    # delegation rows carry `overdue` too and sort the same way.
     rows.sort(key=lambda r: (
+        not r["overdue"],
         not r["starred"],
         r["due_date"] is None, r["due_date"] or "",
         r["due_time"] is None, r["due_time"] or "",
@@ -179,6 +183,10 @@ def todos_list(request):
     })
 
 
+# A second identical Add within this many seconds is a double tap.
+ADD_DUP_WINDOW_SECONDS = 10
+
+
 @login_required
 @require_http_methods(["POST"])
 def todos_add(request):
@@ -195,12 +203,23 @@ def todos_add(request):
             "show_delegated": show_delegated,
         }, status=422)
     item = form.save(commit=False)
-    item.manager_id = manager.id
-    item.status = "pending"
-    item.created_at = timezone.now()
-    item.save()
-    log_mutation(manager.id, "create", "ActionItem", item.id,
-                 f"Added to-do: {item.description[:60]}")
+    now = timezone.now()
+    # Double-submit guard (mirrors events._recently_created_dup): the same
+    # text added again within ADD_DUP_WINDOW_SECONDS is a second tap, not a
+    # second to-do. Answer with the normal success response (form reset).
+    duplicate = (
+        ActionItem.objects.active_for_manager(manager.id)
+        .filter(description=item.description, status="pending",
+                created_at__gte=now - timedelta(seconds=ADD_DUP_WINDOW_SECONDS))
+        .exists()
+    )
+    if not duplicate:
+        item.manager_id = manager.id
+        item.status = "pending"
+        item.created_at = now
+        item.save()
+        log_mutation(manager.id, "create", "ActionItem", item.id,
+                     f"Added to-do: {item.description[:60]}")
     return render(request, "_partials/todo_list_after_add.html", {
         **_list_context(manager.id, show_delegated),
         "form": ActionItemForm(manager_id=manager.id),
@@ -400,6 +419,17 @@ def todos_edit(request, todo_id: int):
     })
 
 
+def _promotion_notes(t) -> str:
+    """Delegation has no due-time or event fields, so carry them in the
+    notes rather than lose them. The prefix stays "Promoted from To Do"."""
+    parts = ["Promoted from To Do"]
+    if t.due_time:
+        parts.append(f"Due time: {t.due_time}")
+    if t.event_id and t.event is not None:
+        parts.append(f"Linked event: {t.event.title} ({t.event.scheduled_date})")
+    return ". ".join(parts) + ("." if len(parts) > 1 else "")
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def todos_delegate(request, todo_id: int):
@@ -452,7 +482,7 @@ def todos_delegate(request, todo_id: int):
             autonomy_level="guided",
             check_in_date=t.due_date,
             status="active",
-            notes="Promoted from To Do",
+            notes=_promotion_notes(t),
             created_at=timezone.now(),
         )
     log_mutation(manager.id, "delete", "ActionItem", t.pk,

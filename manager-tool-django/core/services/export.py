@@ -63,7 +63,14 @@ def build_export_payload(manager):
         },
     }
     for key, model in _TABLES:
-        payload[key] = _serialize(
-            model.objects.for_manager(manager.id).order_by("id")
+        # Soft-deleted rows (still restorable for a day, then purged) are
+        # gone from the manager's point of view, so the export leaves them
+        # out (owner decision 2026-12-11).
+        manager_qs = model.objects
+        qs = (
+            manager_qs.active_for_manager(manager.id)
+            if hasattr(manager_qs, "active_for_manager")
+            else manager_qs.for_manager(manager.id)
         )
+        payload[key] = _serialize(qs.order_by("id"))
     return payload

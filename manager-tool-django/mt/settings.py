@@ -192,6 +192,10 @@ EMAIL_BACKEND = "core.email_backend.ResendEmailBackend"
 # Resend API key (re_...). Without it account mail is dropped with an ERROR log
 # rather than a 500 — see core/email_backend.py. Deliberately optional so a
 # missing key cannot stop the app from booting.
+# Absolute origin for links in emails (the weekly digest). Defaulted, so
+# it is deliberately not declared in render.yaml.
+SITE_URL = env("SITE_URL", default="https://manager-tool-django.onrender.com").rstrip("/")
+
 EMAIL_API_KEY = env("EMAIL_API_KEY", default="")
 # Must be an address on a domain verified in Resend (SPF/DKIM); an unverified
 # domain is rejected with HTTP 403. Replies go to the manager's own mailbox

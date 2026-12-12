@@ -64,10 +64,14 @@ def generate_weekly_digest(manager_id):
         .order_by("due_date", "id")[:10]
     )
 
-    # Pending action items
+    # Pending action items — the heading shows the full open count; the
+    # list shows the first 10 (a sliced queryset's .count() caps at 10).
+    open_todos = ActionItem.objects.active_for_manager(manager_id).filter(
+        status__in=ActionItem.OPEN_STATUSES,
+    )
+    pending_total = open_todos.count()
     pending = (
-        ActionItem.objects.active_for_manager(manager_id)
-        .filter(status__in=ActionItem.OPEN_STATUSES)
+        open_todos
         # Explicit NULLS LAST: SQLite sorts NULL first, PG last, so the
         # undated items used to crowd out dated ones only in tests.
         .order_by(F("due_date").asc(nulls_last=True), "id")[:10]
@@ -171,11 +175,17 @@ def generate_weekly_digest(manager_id):
 
     # Pending action items
     if pending:
-        sections.append(f"<h3>Pending Actions ({pending.count()})</h3><ul>")
-        for a in pending[:10]:
+        sections.append(f"<h3>Pending Actions ({pending_total})</h3><ul>")
+        for a in pending:
             due = f" (due {h(a.due_date)})" if a.due_date else ""
             sections.append(f"<li>{h(a.description)}{due}</li>")
         sections.append("</ul>")
+
+    from django.conf import settings
+    sections.append(
+        f"<p><a href=\"{h(settings.SITE_URL)}/review/\">Open your weekly review</a>"
+        " — what got done, what slipped, and what's next.</p>"
+    )
 
     sections.append(
         "<hr><p style='color:#888;font-size:0.85em'>"

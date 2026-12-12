@@ -94,6 +94,8 @@
           </a>
           <a href="{% url 'events-upcoming' %}"
              class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'events-upcoming' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">Upcoming</a>
+          <a href="{% url 'weekly-review' %}"
+             class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'weekly-review' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">Weekly Review</a>
           <a href="{% url 'journal' %}"
              class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'journal' or request.resolver_match.url_name == 'journal-edit' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">Manager Journal</a>
           <a href="{% url 'events-schedule' %}"

@@ -315,6 +315,7 @@ def _exercise_orm() -> None:
     _exercise_dashboard_naive_timestamp(m1)
     _exercise_privacy_names(m1, m2)
     _exercise_event_delete_unlinks_children(m1)
+    _exercise_due_feed_and_weekly_review(m1, m2)
 
 
 def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
@@ -632,6 +633,84 @@ def _exercise_event_delete_unlinks_children(manager) -> None:
     assert fb.event_id is None, "feedback still points at the deleted event"
     todo.delete()
     fb.delete()
+
+
+def _exercise_due_feed_and_weekly_review(m1, m2) -> None:
+    """core/services/due.py aggregates five models with TEXT-date bounds,
+    and /review/ filters naive TIMESTAMPs against an aware cutoff — both
+    PG-sensitive. Seed through the ORM (not raw SQL), assert bidirectional
+    tenant isolation, NULL goal status counted as open, the review page
+    rendering + reflection upsert, and the digest's full pending count."""
+    from datetime import timedelta
+
+    from django.contrib.messages.storage.fallback import FallbackStorage
+    from django.test import RequestFactory
+    from django.utils import timezone
+
+    from core.models import (
+        ActionItem, Decision, Delegation, Goal, JournalEntry, TeamMember,
+    )
+    from core.services.digest import generate_weekly_digest
+    from core.services.due import due_items, group_due
+    from core.views.review import weekly_review
+
+    _step("due feed on real PG: five kinds, NULL goal status, tenant isolation")
+    today = timezone.localdate()
+    iso = lambda d: (today + timedelta(days=d)).isoformat()  # noqa: E731
+    made = []
+    for m, tag in ((m1, "A"), (m2, "B")):
+        tm = TeamMember.objects.active_for_manager(m.id).first() or TeamMember.objects.create(
+            manager_id=m.id, name=f"smoke due {tag}")
+        made += [
+            ActionItem.objects.create(manager_id=m.id, description=f"due todo {tag}", status="pending", due_date=iso(-1)),
+            Delegation.objects.create(manager_id=m.id, team_member=tm, task=f"due checkin {tag}", status="active", check_in_date=iso(0)),
+            Goal.objects.create(manager_id=m.id, team_member=tm, quarter="Q", description=f"due goal {tag}", status=None, target_date=iso(2)),
+            Goal.objects.create(manager_id=m.id, team_member=tm, quarter="Q", description=f"met goal {tag}", status="met", target_date=iso(2)),
+            Decision.objects.create(manager_id=m.id, title=f"due decision {tag}", status="active", review_date=iso(5)),
+        ]
+    a = {(i["kind"], i["title"]) for i in due_items(m1.id, today)}
+    b = {(i["kind"], i["title"]) for i in due_items(m2.id, today)}
+    assert {("todo", "due todo A"), ("check-in", "due checkin A"), ("goal", "due goal A"),
+            ("decision", "due decision A")} <= a, f"due feed missing kinds on PG: {a}"
+    assert ("goal", "met goal A") not in a, "final-status goal leaked into due feed"
+    assert not any(t.endswith(" B") for _, t in a), "m1 sees m2's due items — tenant leak"
+    assert not any(t.endswith(" A") for _, t in b), "m2 sees m1's due items — tenant leak"
+    labels = [lbl for lbl, _ in group_due(due_items(m1.id, today), today)]
+    assert labels[:2] == ["Overdue", "Today"], f"unexpected grouping on PG: {labels}"
+
+    _step("weekly review renders + reflection upserts on real PG")
+    done = ActionItem.objects.create(manager_id=m1.id, description="smoke reviewed done",
+                                     status="completed", completed_at=timezone.now() - timedelta(days=1))
+    made.append(done)
+
+    def call(method, data=None):
+        rf = RequestFactory()
+        req = rf.post("/review/", data or {}) if method == "post" else rf.get("/review/")
+        req.user = type("U", (), {"is_authenticated": True})()
+        req.manager = m1
+        req.session = {}
+        req._messages = FallbackStorage(req)
+        return weekly_review.__wrapped__(req)
+
+    resp = call("get")
+    assert resp.status_code == 200 and b"smoke reviewed done" in resp.content, \
+        "review page missed a completion on PG (naive completed_at vs aware cutoff?)"
+    call("post", {"content": "smoke reflection 1"})
+    call("post", {"content": "smoke reflection 2"})
+    mine = JournalEntry.objects.for_manager(m1.id).filter(tags="weekly-review")
+    assert mine.count() == 1 and mine.get().content == "smoke reflection 2", "reflection upsert duplicated on PG"
+    assert not JournalEntry.objects.for_manager(m2.id).filter(tags="weekly-review").exists()
+
+    _step("digest pending heading counts all open to-dos on PG")
+    extra = [ActionItem.objects.create(manager_id=m1.id, description=f"smoke open {i}", status="pending") for i in range(12)]
+    made += extra
+    open_total = ActionItem.objects.active_for_manager(m1.id).filter(status__in=ActionItem.OPEN_STATUSES).count()
+    _, html = generate_weekly_digest(m1.id)
+    assert f"Pending Actions ({open_total})" in html, "digest pending count capped/wrong on PG"
+
+    mine.delete()
+    for row in made:
+        row.delete()
 
 
 def _exercise_privacy_names(m1, m2) -> None:

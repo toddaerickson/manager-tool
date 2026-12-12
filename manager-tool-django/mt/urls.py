@@ -18,6 +18,7 @@ urlpatterns = [
     path("team/hidden-names/add/", core_views.known_people_add, name="known-people-add"),
     path("team/hidden-names/<int:person_id>/delete/", core_views.known_people_delete, name="known-people-delete"),
     path("events/", core_views.events_upcoming, name="events-upcoming"),
+    path("review/", core_views.weekly_review, name="weekly-review"),
     path("events/schedule/", core_views.events_schedule, name="events-schedule"),
     path("events/<int:event_id>/", core_views.events_detail, name="events-detail"),
     path("events/<int:event_id>/edit/", core_views.events_edit, name="events-edit"),

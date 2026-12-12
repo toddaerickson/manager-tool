@@ -42,34 +42,33 @@ def _date_label(iso: str, today_iso: str, tomorrow_iso: str) -> str:
         return iso
 
 
-def _group_events_by_date(events, today_iso, tomorrow_iso):
-    """Returns [(date_label, [events])] in chronological order."""
-    by_date = {}
-    for ev in events:
-        by_date.setdefault(ev.scheduled_date, []).append(ev)
-    return [
-        (_date_label(d, today_iso, tomorrow_iso), by_date[d])
-        for d in sorted(by_date.keys())
-    ]
-
-
 @login_required
 def events_upcoming(request):
-    """Phase 5.2a — Upcoming events (status='scheduled', date >= today)
-    grouped by date. Mirrors Streamlit's page_upcoming_events but only
-    the events portion (todos / check-ins / goals come in their own
-    Phase 5 sub-PRs)."""
+    """Everything due, one timeline: scheduled events (today onward), open
+    to-dos with a due date, delegation check-ins, open goal target dates and
+    decision reviews (core/services/due.py). Overdue first, then one heading
+    per day. Completed events keep their Reopen section below."""
+    from django.utils import timezone
+
+    from core.services.due import due_items
+
     manager, err = _require_manager(request)
     if err:
         return err
-    today_iso = date.today().isoformat()
-    tomorrow_iso = (date.today() + timedelta(days=1)).isoformat()
-    events = (
-        Event.objects.for_manager(manager.id)
-        .filter(status="scheduled", scheduled_date__gte=today_iso)
-        .select_related("team_member")
-        .order_by("scheduled_date", "scheduled_time")
-    )
+    today = timezone.localdate()
+    today_iso = today.isoformat()
+    tomorrow_iso = (today + timedelta(days=1)).isoformat()
+    items = due_items(manager.id, today, horizon_days=None)
+    groups = []
+    overdue = [it for it in items if it["overdue"]]
+    if overdue:
+        groups.append(("Overdue", overdue))
+    by_day = {}
+    for it in items:
+        if not it["overdue"]:
+            by_day.setdefault(it["date_iso"], []).append(it)
+    for d in sorted(by_day):
+        groups.append((_date_label(d, today_iso, tomorrow_iso), by_day[d]))
     # Completed events (with a Reopen action) — UI review follow-up: gave
     # events the same undo symmetry to-dos and meetings already had.
     completed_events = (
@@ -79,8 +78,8 @@ def events_upcoming(request):
         .order_by("-scheduled_date")[:20]
     )
     return render(request, "events_upcoming.html", {
-        "groups": _group_events_by_date(events, today_iso, tomorrow_iso),
-        "any_events": events.exists(),
+        "groups": groups,
+        "any_items": bool(items),
         "completed_events": completed_events,
     })
 
@@ -642,7 +641,16 @@ def dashboard_overview(request):
     }
     recap["feedback_total"] = recap["feedback_positive"] + recap["feedback_constructive"]
 
+    # Due today / tomorrow card. Overdue is excluded: Next Actions above
+    # already lists overdue to-dos, check-ins and decisions.
+    from core.services.due import due_items, group_due
+    due_soon = [
+        (label, rows) for label, rows in group_due(due_items(mid, today, horizon_days=1), today)
+        if label in ("Today", "Tomorrow")
+    ]
+
     ctx = {
+        "due_soon": due_soon,
         "actions": actions,
         "team_health": team_health,
         "recap": recap,

@@ -56,6 +56,33 @@ and a single uppercase section-header style. Numbers use tabular-nums
 </section>
 {% endif %}
 
+{# ---- 0d. Due today / tomorrow (core/services/due.py). Overdue items stay in Next Actions below. ---- #}
+<section class="mb-6" aria-labelledby="due-soon-h">
+  <div class="flex items-baseline justify-between mb-2">
+    <h2 id="due-soon-h" class="text-xs font-semibold uppercase tracking-wider text-slate-500">Due today &amp; tomorrow</h2>
+    <a href="{% url 'events-upcoming' %}" class="text-xs font-medium text-accent-700 hover:underline">Everything upcoming →</a>
+  </div>
+  {% if due_soon %}
+  <div class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+    {% for label, items in due_soon %}
+      {% for it in items|slice:":6" %}
+      <a href="{{ it.url }}" class="flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-slate-50">
+        <span class="w-16 shrink-0 text-xs text-slate-500">{{ label }}</span>
+        <span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600">{{ it.kind_label }}</span>
+        <span class="min-w-0 truncate text-slate-800">{% if it.starred %}★ {% endif %}{{ it.title }}</span>
+        {% if it.time %}<span class="ml-auto shrink-0 text-xs text-slate-500 tabular-nums">{{ it.time }}</span>{% endif %}
+      </a>
+      {% endfor %}
+      {% if items|length > 6 %}
+      <a href="{% url 'events-upcoming' %}" class="block px-3 py-1.5 text-xs text-accent-700 hover:underline">+{{ items|length|add:"-6" }} more {{ label|lower }}</a>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="text-sm text-slate-500">Nothing due today or tomorrow.</p>
+  {% endif %}
+</section>
+
 {# ---- 1. Next Actions ---- #}
 <section class="mb-6">
   <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Next actions</h2>

@@ -99,7 +99,7 @@ Django 5.1 + django-allauth (email + password; optional Google OAuth) + django-h
 Rendered in `templates/base.html`, active state via `request.resolver_match.url_name`:
 
 ```
-MANAGER:    Dashboard · Inbox · Upcoming · Manager Journal · Schedule Event · To Do · Delegations · Decisions
+MANAGER:    Dashboard · Inbox · Upcoming · Weekly Review · Manager Journal · Schedule Event · To Do · Delegations · Decisions
 DIRECTS:    New 1:1 · Meetings · Notes · Feedback · Goals · Career Dev
 REFERENCE:  Analytics · History · Audit Log · Resources · Team · ── · Settings · Log Out
 ```

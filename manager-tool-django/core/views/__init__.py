@@ -126,3 +126,4 @@ from core.views.inbox import (  # noqa: F401
     inbox_quick_add,
     inbox_triage,
 )
+from core.views.review import weekly_review  # noqa: F401,E402
