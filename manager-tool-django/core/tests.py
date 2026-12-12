@@ -1095,6 +1095,19 @@ class TestEventsDelete:
         assert resp.status_code == 200
         assert not Event.objects.filter(pk=ev.id).exists()
 
+    def test_delete_unlinks_todos_and_feedback(self, client):
+        """Linked rows lose the link, not the row (and on PG the delete
+        no longer violates the FK — see smoke_pg_django)."""
+        from core.models import ActionItem, Feedback, TeamMember
+        m, ev = self._setup(client)
+        member = TeamMember.objects.create(manager_id=m.id, name="Pat")
+        todo = ActionItem.objects.create(manager_id=m.id, description="prep", status="pending", event=ev)
+        fb = Feedback.objects.create(manager_id=m.id, team_member=member, feedback_type="positive", event=ev)
+        assert client.delete(f"/events/{ev.id}/delete/").status_code == 200
+        todo.refresh_from_db()
+        fb.refresh_from_db()
+        assert todo.event_id is None and fb.event_id is None
+
     def test_delete_completed_event_works(self, client):
         """Cancel only works on status='scheduled' — Delete works on
         any status (used to clean up dupes regardless of state)."""
@@ -1852,6 +1865,12 @@ class TestTodosList:
         assert date.today().strftime("%m/%d/%y") in body
         assert "work you're holding" not in body
 
+    def test_add_form_has_quick_due_dates(self, client):
+        self._setup(client)
+        body = client.get("/todos/").content.decode()
+        for label, days in (("Today", 0), ("Tomorrow", 1), ("Next week", 7)):
+            assert re.search(rf"mtSetDue\('id_due_date', {days}\)\"[^>]*>{label}</button>", body), label
+
     def test_due_date_renders_mmddyy(self, client):
         from core.models import ActionItem
         m = self._setup(client)
@@ -2142,6 +2161,51 @@ class TestTodosCompleteUncomplete:
 
 
 @pytest.mark.django_db
+class TestOpenStatusesEverywhere:
+    """Legacy in_progress to-dos count as open on the dashboard and in
+    analytics, so pending + completed adds up to the total."""
+
+    def _setup(self, client):
+        from django.contrib.auth import get_user_model
+        m = Manager.objects.create(username="open_t", display_name="O", password_hash="x", email="open_t@example.com")
+        u = get_user_model().objects.create_user(username="open_t@example.com", email="open_t@example.com", password="x")
+        client.force_login(u)
+        return m
+
+    def test_analytics_totals_add_up(self, client):
+        m = self._setup(client)
+        ActionItem.objects.create(manager_id=m.id, description="a", status="pending")
+        ActionItem.objects.create(manager_id=m.id, description="b", status="in_progress", due_date="2020-01-01")
+        ActionItem.objects.create(manager_id=m.id, description="c", status="completed")
+        ctx = client.get("/analytics/").context
+        assert ctx["action_total"] == 3
+        assert ctx["action_pending"] + ctx["action_completed"] == ctx["action_total"]
+        assert ctx["action_overdue"] == 1
+
+    def test_dashboard_lists_overdue_in_progress(self, client):
+        m = self._setup(client)
+        ActionItem.objects.create(manager_id=m.id, description="LegacyLate", status="in_progress", due_date="2020-01-01")
+        body = client.get("/dashboard/panels/overview/", HTTP_HX_REQUEST="true").content.decode()
+        assert "Overdue: LegacyLate" in body
+
+
+class TestServerDateIsLocal:
+    """Guard against a recurring false alarm: "date.today() is UTC on
+    Render, so 'today' flips at ~7pm Eastern". It isn't — on Unix,
+    django.conf.Settings sets os.environ["TZ"] = TIME_ZONE and calls
+    time.tzset(), so every Django process (gunicorn, crons, manage.py)
+    gets the America/New_York date from date.today(). If this ever
+    fails (TIME_ZONE changed, settings no longer set TZ), switch the
+    app's "today" to timezone.localdate()."""
+
+    def test_process_timezone_follows_settings(self):
+        import os
+        from django.conf import settings
+        assert settings.TIME_ZONE == "America/New_York"
+        assert os.environ.get("TZ") == settings.TIME_ZONE
+
+
+@pytest.mark.django_db
 class TestTodosDone:
     """GET /todos/done/ — the archive of completed to-dos."""
 
@@ -2235,6 +2299,20 @@ class TestTodosDone:
         body = client.get("/todos/").content.decode()
         assert "Recently deleted" in body and f"/todos/{t.id}/restore/" in body
 
+    def test_delete_message_offers_one_click_restore(self, client):
+        from core.models import ActionItem
+        m = self._setup(client)
+        t = ActionItem.objects.create(description="Oops deleted", manager_id=m.id, status="pending")
+        page = client.post(f"/todos/{t.id}/delete/", follow=True).content.decode()
+        assert "Deleted “Oops deleted”." in page
+        msg = page[page.index("Deleted “Oops deleted”") - 600:page.index("Deleted “Oops deleted”") + 400]
+        assert f'action="/todos/{t.id}/restore/"' in msg and "Restore</button>" in msg
+        resp = client.post(f"/todos/{t.id}/restore/")
+        assert resp.status_code == 302 and resp["Location"] == "/todos/"
+        t.refresh_from_db()
+        assert t.deleted_at is None
+        assert "Oops deleted" in client.get("/todos/").content.decode()
+
 
 @pytest.mark.django_db
 class TestTodosDelete:
@@ -2312,7 +2390,7 @@ class TestTodosDelete:
             description="ComeBack", manager_id=m.id, status="pending",
             deleted_at=timezone.now(),
         )
-        resp = client.post(f"/todos/{ai.id}/restore/")
+        resp = client.post(f"/todos/{ai.id}/restore/", HTTP_HX_REQUEST="true")
         assert resp.status_code == 200
         ai.refresh_from_db()
         assert ai.deleted_at is None
@@ -2328,7 +2406,7 @@ class TestTodosDelete:
             description="TooLate", manager_id=m.id, status="pending",
             deleted_at=timezone.now() - timedelta(days=2),
         )
-        assert client.post(f"/todos/{ai.id}/restore/").status_code == 404
+        assert client.post(f"/todos/{ai.id}/restore/", HTTP_HX_REQUEST="true").status_code == 404
 
     def test_restore_cross_tenant_returns_404(self, client):
         from django.utils import timezone
@@ -2342,7 +2420,7 @@ class TestTodosDelete:
             description="other", manager_id=m2.id, status="pending",
             deleted_at=timezone.now(),
         )
-        assert client.post(f"/todos/{other.id}/restore/").status_code == 404
+        assert client.post(f"/todos/{other.id}/restore/", HTTP_HX_REQUEST="true").status_code == 404
 
     def test_expired_rows_purged_on_page_load(self, client):
         from datetime import timedelta
@@ -4424,6 +4502,30 @@ class TestDigestService:
         _, html = generate_weekly_digest(m.id)
         assert "ZombieDigestTask" not in html
         assert "Overdue task" in html  # the live one still shows
+
+    def test_digest_counts_legacy_in_progress_todos(self):
+        from core.services.digest import generate_weekly_digest
+        m = self._seed()
+        ActionItem.objects.create(
+            manager_id=m.id, description="HalfDoneOverdue",
+            due_date="2020-02-01", status="in_progress",
+        )
+        _, html = generate_weekly_digest(m.id)
+        assert html.count("HalfDoneOverdue") >= 1
+
+    def test_digest_pending_lists_dated_before_undated(self):
+        """SQLite sorts NULL due dates first, PG last: the explicit
+        nulls_last keeps a dated to-do in the top 10 on both."""
+        from core.services.digest import generate_weekly_digest
+        m = self._seed()
+        for i in range(12):
+            ActionItem.objects.create(manager_id=m.id, description=f"Undated{i}", status="pending")
+        ActionItem.objects.create(
+            manager_id=m.id, description="DatedFuture", due_date="2099-06-01", status="pending",
+        )
+        _, html = generate_weekly_digest(m.id)
+        pending = html[html.index("Pending Actions"):]
+        assert "DatedFuture" in pending
 
     def test_generate_weekly_digest_empty_manager(self):
         from core.services.digest import generate_weekly_digest

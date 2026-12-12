@@ -455,7 +455,7 @@ def dashboard_overview(request):
     # Overdue to-dos
     overdue_todos = (
         ActionItem.objects.active_for_manager(mid)
-        .filter(status="pending", due_date__isnull=False, due_date__lt=today_iso)
+        .filter(status__in=ActionItem.OPEN_STATUSES, due_date__isnull=False, due_date__lt=today_iso)
         .order_by("-starred", "due_date")[:5]
     )
     for t in overdue_todos:

@@ -803,7 +803,7 @@ def _weekly_plan_user_message(manager_id):
 
     overdue_actions = (
         ActionItem.objects.active_for_manager(manager_id)
-        .filter(status="pending", due_date__lt=today_iso)
+        .filter(status__in=ActionItem.OPEN_STATUSES, due_date__lt=today_iso)
         .order_by("due_date")[:10]
     )
     if overdue_actions:

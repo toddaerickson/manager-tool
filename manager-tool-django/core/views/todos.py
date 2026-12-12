@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 from datetime import timezone as dt_timezone
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import HttpResponse
@@ -29,10 +30,7 @@ from core.views._common import _require_manager
 # ============================================================
 
 
-# The DB CHECK allows pending, in_progress, completed. No UI sets
-# in_progress, but legacy rows may carry it: treat it as open everywhere
-# here so such a row can't vanish from the list and get stuck.
-OPEN_STATUSES = ("pending", "in_progress")
+OPEN_STATUSES = ActionItem.OPEN_STATUSES
 
 
 def _show_delegated(request) -> bool:
@@ -323,7 +321,13 @@ def todos_delete(request, todo_id: int):
                  "Deleted to-do (recoverable for 1 day)")
     if plain_form:
         # Delete lives on the to-do's own page (a plain form) — the list
-        # row's main action is Complete. Restore stays on the list.
+        # row's main action is Complete. The list then shows "Deleted …"
+        # with a one-click Restore (base.html reads the id from the tag).
+        desc = (
+            ActionItem.objects.for_manager(manager.id)
+            .filter(pk=todo_id).values_list("description", flat=True).first()
+        ) or "to-do"
+        messages.success(request, f"Deleted “{desc[:60]}”.", extra_tags=f"todo-undo:{todo_id}")
         return _plain_post_redirect(request)
     return render(request, "_partials/todo_row_deleted.html", {
         "deleted": _recently_deleted(manager.id),
@@ -345,9 +349,12 @@ def todos_restore(request, todo_id: int):
         .update(deleted_at=None)
     )
     if updated == 0:
-        return HttpResponse(status=404)
+        return HttpResponse(status=404) if request.htmx else _plain_post_redirect(request)
     log_mutation(manager.id, "update", "ActionItem", todo_id,
                  "Restored deleted to-do")
+    if not request.htmx:
+        # The Restore button in the "Deleted …" message is a plain form.
+        return _plain_post_redirect(request)
     return render(request, "_partials/todo_row_restored.html", {
         **_list_context(manager.id, _show_delegated(request)),
         "deleted": _recently_deleted(manager.id),

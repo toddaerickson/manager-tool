@@ -19,7 +19,7 @@
       <form method="post" action="{% if item.status == "completed" %}{% url 'todos-uncomplete' item.pk %}{% else %}{% url 'todos-complete' item.pk %}{% endif %}">
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">
-        <button type="submit" class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">
+        <button type="submit" aria-label="{% if item.status == "completed" %}Reopen to-do{% else %}Mark to-do done{% endif %}: {{ item.description }}" class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">
           {% if item.status == "completed" %}Reopen{% else %}Done{% endif %}
         </button>
       </form>

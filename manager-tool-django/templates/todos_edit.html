@@ -14,7 +14,7 @@
       {% csrf_token %}
 
       <div>
-        <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">Description *</label>
+        <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">What needs doing?</label>
         {{ form.description }}
         {% if form.description.errors %}<p class="text-xs text-red-600 mt-1">{{ form.description.errors.0 }}</p>{% endif %}
       </div>

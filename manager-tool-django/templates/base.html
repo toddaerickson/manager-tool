@@ -161,7 +161,16 @@
               {% elif m.tags == 'error' %}bg-red-50 border-red-200 text-red-800
               {% elif m.tags == 'warning' %}bg-amber-50 border-amber-200 text-amber-800
               {% else %}bg-slate-50 border-slate-200 text-slate-800{% endif %}">
+              {% if m.extra_tags|slice:":10" == "todo-undo:" %}
+                {# Undo for a delete from a to-do's page: one-click Restore (1-day window). #}
+                <form method="post" action="{% url 'todos-restore' m.extra_tags|slice:'10:' %}" class="flex items-center justify-between gap-3">
+                  {% csrf_token %}
+                  <span>{{ m }}</span>
+                  <button type="submit" class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded text-xs font-medium text-accent-700 hover:bg-white">Restore</button>
+                </form>
+              {% else %}
               {{ m }}
+              {% endif %}
             </div>
           {% endfor %}
         </div>
