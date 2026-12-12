@@ -99,7 +99,7 @@
           <a href="{% url 'events-schedule' %}"
              class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'events-schedule' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">Schedule Event</a>
           <a href="{% url 'todos' %}"
-             class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'todos' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">To Do</a>
+             class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'todos' or request.resolver_match.url_name == 'todos-done' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">To Do</a>
           <a href="{% url 'delegations' %}"
              class="block px-3 py-1.5 md:py-0.5 rounded {% if request.resolver_match.url_name == 'delegations' or request.resolver_match.url_name == 'delegations-edit' %}bg-accent-700 text-white{% else %}hover:bg-slate-100{% endif %}">Delegations</a>
           <a href="{% url 'decisions' %}"

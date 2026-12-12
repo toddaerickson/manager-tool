@@ -1,5 +1,5 @@
 {% if session.personal_commitments or session.delegated_commitments %}
-{% include "_partials/meeting_commitments.html" with meeting=session only %}
+{% include "_partials/meeting_commitments.html" with meeting=session request=request csrf_token=csrf_token only %}
 {% else %}
 <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Commitments</div>
 {% endif %}

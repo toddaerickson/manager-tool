@@ -13,7 +13,7 @@ due_time dropdown added next to due_date.
   {% csrf_token %}
 
   <div>
-    <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">Description *</label>
+    <label for="{{ form.description.id_for_label }}" class="block text-sm font-medium text-slate-700">What needs doing?</label>
     {{ form.description }}
     {% if form.description.errors %}<p class="text-xs text-red-600 mt-1">{{ form.description.errors.0 }}</p>{% endif %}
   </div>
@@ -32,11 +32,7 @@ due_time dropdown added next to due_date.
   <div>
     <label for="{{ form.event.id_for_label }}" class="block text-sm font-medium text-slate-700">Related event (optional)</label>
     {{ form.event }}
-    <p class="text-xs text-slate-500 mt-1">
-      Link this to-do to a 1:1 or other event so it surfaces in pre-meeting prep
-      (e.g. "Email PG her promotion paperwork" tied to her quarterly review).
-      Leave as <em>(none)</em> if it's freestanding.
-    </p>
+    <p class="text-xs text-slate-500 mt-1">Linked to-dos show up in that meeting's prep.</p>
   </div>
 
   <div class="flex justify-end">

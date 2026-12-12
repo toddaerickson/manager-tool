@@ -15,10 +15,11 @@ sizes where 24-viewBox outline strokes render soft. Buttons keep the
 <table class="min-w-full">
   <thead class="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
     <tr>
-      <th class="pl-2 pr-0 py-1.5"><span class="sr-only">Starred</span></th>
-      <th class="px-3 py-1.5 font-medium">Description</th>
+      <th class="pl-2 pr-0 py-1.5"><span class="sr-only">Complete</span></th>
+      <th class="px-0 py-1.5"><span class="sr-only">Starred</span></th>
+      <th class="px-3 py-1.5 font-medium">To-do</th>
       <th class="px-3 py-1.5 font-medium">Due</th>
-      <th class="px-3 py-1.5 font-medium text-right">Actions</th>
+      <th class="px-3 py-1.5"><span class="sr-only">Actions</span></th>
     </tr>
   </thead>
   <tbody class="divide-y divide-slate-100 text-sm">
@@ -26,7 +27,23 @@ sizes where 24-viewBox outline strokes render soft. Buttons keep the
     {% if r.kind == "todo" %}
     <tr id="todo-row-{{ r.id }}" class="hover:bg-slate-50 cursor-pointer"
         onclick="if (!event.target.closest('button,a,form,select,input')) location.href='{{ r.edit_url }}'">
-      <td class="pl-2 pr-0 py-[3px]">
+      <td class="pl-2 pr-0 py-[3px] w-px">
+        {# The row's main action: finishing it. The to-do moves to Done today (with Undo) and then the Done archive. #}
+        <button type="button" aria-label="Mark complete: {{ r.description }}" title="Mark complete"
+                hx-post="{% url 'todos-complete' r.id %}{% if show_delegated %}?delegated=1{% endif %}"
+                hx-target="#todo-row-{{ r.id }}"
+                hx-swap="outerHTML"
+                onclick="var ex = document.getElementById('delegate-picker-{{ r.id }}'); if (ex) ex.remove();"
+                hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+                class="group inline-flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded-full">
+          <span class="inline-flex items-center justify-center h-5 w-5 rounded-full border-2 border-slate-400 text-transparent group-hover:border-accent-700 group-hover:text-accent-700">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd"/>
+            </svg>
+          </span>
+        </button>
+      </td>
+      <td class="px-0 py-[3px] w-px">
         <button type="button"
                 aria-label="{% if r.starred %}Unstar{% else %}Star{% endif %}"
                 title="{% if r.starred %}Unstar{% else %}Star{% endif %}"
@@ -49,52 +66,19 @@ sizes where 24-viewBox outline strokes render soft. Buttons keep the
           {% endif %}
         </button>
       </td>
-      <td class="px-3 py-[3px] break-words">{{ r.description }}</td>
-      <td class="px-3 py-[3px] tabular-nums whitespace-nowrap {% if r.overdue %}text-red-600 font-bold{% else %}text-slate-600{% endif %}"
-          {% if r.overdue %}title="Overdue"{% endif %}>
-        {% if r.due_date %}{{ r.due_date|mmddyy }}{% if r.due_time %} <span class="text-slate-400">·</span> {{ r.due_time }}{% endif %}{% else %}—{% endif %}
+      <td class="px-3 py-[3px] break-words"><a href="{{ r.edit_url }}" class="hover:underline">{{ r.description }}</a></td>
+      <td class="px-3 py-[3px] tabular-nums whitespace-nowrap {% if r.overdue %}text-red-600 font-bold{% else %}text-slate-600{% endif %}">
+        {% if r.due_date %}{{ r.due_date|mmddyy }}{% if r.due_time %} <span class="text-slate-400">·</span> {{ r.due_time }}{% endif %}{% if r.overdue %}<span class="sr-only"> (overdue)</span>{% endif %}{% else %}—{% endif %}
       </td>
       <td class="px-3 py-[3px]">
-        <div class="flex items-center justify-end gap-1">
-          <button type="button" aria-label="Mark complete" title="Mark complete"
-                  hx-post="{% url 'todos-complete' r.id %}{% if show_delegated %}?delegated=1{% endif %}"
-                  hx-target="#todo-row-{{ r.id }}"
-                  hx-swap="outerHTML"
-                  onclick="var ex = document.getElementById('delegate-picker-{{ r.id }}'); if (ex) ex.remove();"
-                  hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
-                  class="inline-flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded border border-slate-200 bg-slate-50 text-slate-500 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd"/>
-            </svg>
-          </button>
-          <a href="{{ r.edit_url }}" aria-label="Edit" title="Edit"
-             class="inline-flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded border border-slate-200 bg-slate-50 text-slate-500 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path d="M5.433 13.917l1.262-3.155a4 4 0 01.885-1.343L14.5 2.5a2.121 2.121 0 013 3l-6.92 6.918a4 4 0 01-1.343.885l-3.154 1.262a.5.5 0 01-.65-.65z"/>
-              <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25H10A.75.75 0 0010 3H4.75A2.75 2.75 0 002 5.75v9.5A2.75 2.75 0 004.75 18h9.5A2.75 2.75 0 0017 15.25V10a.75.75 0 00-1.5 0v5.25c0 .69-.56 1.25-1.25 1.25h-9.5c-.69 0-1.25-.56-1.25-1.25v-9.5z"/>
-            </svg>
-          </a>
-          <button type="button" aria-label="Delegate to a team member" title="Delegate"
+        <div class="flex items-center justify-end">
+          <button type="button" aria-label="Delegate to a team member" title="Delegate to a team member"
                   hx-get="{% url 'todos-delegate' r.id %}{% if show_delegated %}?delegated=1{% endif %}"
                   hx-target="#todo-row-{{ r.id }}"
                   hx-swap="afterend"
                   onclick="var ex = document.getElementById('delegate-picker-{{ r.id }}'); if (ex) ex.remove();"
-                  class="inline-flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded border border-slate-200 bg-slate-50 text-slate-500 hover:bg-accent-50 hover:border-accent-300 hover:text-accent-700">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path d="M7 8a3 3 0 100-6 3 3 0 000 6zM14.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM1.615 16.428a1.224 1.224 0 01-.569-1.175 6.002 6.002 0 0111.908 0c.058.467-.172.92-.57 1.174A9.953 9.953 0 017 18a9.953 9.953 0 01-5.385-1.572zM14.5 16h-.106c.07-.297.088-.611.048-.933a7.47 7.47 0 00-1.588-3.755 4.502 4.502 0 015.874 2.636.818.818 0 01-.36.98A7.465 7.465 0 0114.5 16z"/>
-            </svg>
-          </button>
-          <button type="button" aria-label="Delete" title="Delete"
-                  hx-delete="{% url 'todos-delete' r.id %}{% if show_delegated %}?delegated=1{% endif %}"
-                  hx-target="#todo-row-{{ r.id }}"
-                  hx-swap="outerHTML"
-                  hx-confirm="Delete this to-do? It moves to Recently deleted for 1 day, then is removed permanently."
-                  onclick="var ex = document.getElementById('delegate-picker-{{ r.id }}'); if (ex) ex.remove();"
-                  hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
-                  class="inline-flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 rounded border border-slate-200 bg-slate-50 text-slate-500 hover:bg-red-50 hover:border-red-300 hover:text-red-700">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path fill-rule="evenodd" d="M8.75 1A2.75 2.75 0 006 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 10.23 1.482l.149-.022.841 10.518A2.75 2.75 0 007.596 19h4.807a2.75 2.75 0 002.742-2.53l.841-10.52.149.023a.75.75 0 00.23-1.482A41.03 41.03 0 0014 4.193V3.75A2.75 2.75 0 0011.25 1h-2.5zM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4zM8.58 7.72a.75.75 0 00-1.5.06l.3 7.5a.75.75 0 101.5-.06l-.3-7.5zm4.34.06a.75.75 0 10-1.5-.06l-.3 7.5a.75.75 0 101.5.06l.3-7.5z" clip-rule="evenodd"/>
-            </svg>
+                  class="inline-flex items-center min-h-11 sm:min-h-7 px-2 rounded text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-accent-700">
+            Delegate
           </button>
         </div>
       </td>
@@ -103,6 +87,7 @@ sizes where 24-viewBox outline strokes render soft. Buttons keep the
     <tr id="deleg-row-{{ r.id }}" class="hover:bg-slate-50 cursor-pointer"
         onclick="if (!event.target.closest('button,a,form,select,input')) location.href='{{ r.edit_url }}'">
       <td class="pl-2 pr-0 py-[3px]"></td>
+      <td class="px-0 py-[3px]"></td>
       <td class="px-3 py-[3px] break-words">
         {{ r.description }}
         <span class="inline-flex items-center gap-1 ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-xs text-slate-600 whitespace-nowrap align-middle">

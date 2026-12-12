@@ -37,6 +37,7 @@ from core.views.todos import (  # noqa: F401
     todos_complete,
     todos_delegate,
     todos_delete,
+    todos_done,
     todos_edit,
     todos_list,
     todos_restore,

@@ -1,36 +1,39 @@
-{% if completed %}
-<details class="bg-white border border-slate-200 rounded-md overflow-x-auto">
-  <summary class="px-3 py-2 cursor-pointer select-none text-sm font-medium text-slate-600">
-    Recently completed ({{ completed|length }})
-  </summary>
-  <table class="min-w-full">
-    <thead class="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
-      <tr>
-        <th class="px-3 py-1.5 font-medium">Description</th>
-        <th class="px-3 py-1.5 font-medium">Completed</th>
-        <th class="px-3 py-1.5 font-medium"></th>
-      </tr>
-    </thead>
-    <tbody class="divide-y divide-slate-100 text-sm">
-      {% for t in completed %}
-      <tr id="todo-completed-row-{{ t.id }}" class="hover:bg-slate-50">
-        <td class="px-3 py-[3px] text-slate-700 line-through">{{ t.description }}</td>
-        <td class="px-3 py-[3px] text-xs text-slate-500 tabular-nums">
-          {% if t.completed_at %}{{ t.completed_at|date:"m/d/y H:i" }}{% else %}—{% endif %}
-        </td>
-        <td class="px-3 py-[3px] text-right">
-          <button type="button"
-                  hx-post="{% url 'todos-uncomplete' t.id %}{% if show_delegated %}?delegated=1{% endif %}"
-                  hx-target="#todo-completed"
-                  hx-swap="innerHTML"
-                  hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
-                  class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded text-xs font-medium text-slate-600 hover:bg-slate-100">
-            Restore
-          </button>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</details>
+{% comment %}
+Done today — the undo shelf under the list. Completing a row lands it
+here (oob refresh from todos-complete); Undo sends it back. Everything
+completed before today lives in the Done archive (todos-done).
+Context: completed (today's), done_count (all completed), show_delegated.
+{% endcomment %}
+{% if completed or done_count %}
+<section aria-labelledby="todo-done-today-h" aria-live="polite">
+  <div class="flex items-baseline justify-between gap-3 mb-2">
+    <h2 id="todo-done-today-h" class="text-sm font-semibold text-slate-700">Done today{% if completed %} ({{ completed|length }}){% endif %}</h2>
+    <a href="{% url 'todos-done' %}" class="text-sm text-accent-700 hover:underline">Done archive ({{ done_count }}) →</a>
+  </div>
+  {% if completed %}
+  <ul class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100 text-sm">
+    {% for t in completed %}
+    <li id="todo-completed-row-{{ t.id }}" class="flex items-center gap-2 pl-2 pr-1">
+      <span class="inline-flex items-center justify-center h-11 w-11 sm:h-7 sm:w-7 shrink-0" aria-hidden="true">
+        <span class="inline-flex items-center justify-center h-5 w-5 rounded-full bg-accent-700 text-white">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor">
+            <path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd"/>
+          </svg>
+        </span>
+      </span>
+      <span class="flex-1 min-w-0 break-words text-slate-500 line-through">{{ t.description }}</span>
+      <span class="text-xs text-slate-400 tabular-nums whitespace-nowrap">{{ t.completed_local|date:"g:i a" }}</span>
+      <button type="button" aria-label="Undo: mark not done — {{ t.description }}"
+              hx-post="{% url 'todos-uncomplete' t.id %}{% if show_delegated %}?delegated=1{% endif %}"
+              hx-target="#todo-completed"
+              hx-swap="innerHTML"
+              hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+              class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded text-xs font-medium text-slate-600 hover:bg-slate-100">
+        Undo
+      </button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
 {% endif %}

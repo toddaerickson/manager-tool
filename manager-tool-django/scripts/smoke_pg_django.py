@@ -384,6 +384,41 @@ def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
     )
     assert ActionItem.objects.for_manager(m1.id).get(pk=star.pk).starred is False, \
         "NOT-toggle UPDATE expression did not flip starred on PG"
+    _step("complete/reopen CAS updates accept legacy in_progress on PG")
+    legacy = ActionItem.objects.create(
+        manager_id=m1.id, description="smoke legacy", status="in_progress",
+    )
+    open_statuses = ("pending", "in_progress")  # todos.OPEN_STATUSES
+    assert ActionItem.objects.active_for_manager(m1.id).filter(
+        pk=legacy.pk, status__in=open_statuses,
+    ).update(status="completed", completed_at=timezone.now()) == 1
+    assert ActionItem.objects.active_for_manager(m2.id).filter(
+        pk=legacy.pk, status__in=open_statuses,
+    ).update(status="completed") == 0, "m2 completed m1's to-do — tenant leak"
+    legacy.delete()
+
+    _step("Done archive + Done today render on real PG (naive completed_at)")
+    # completed_at is TIMESTAMP (no tz) in the baseline: psycopg hands back
+    # naive datetimes, and timezone.localtime() raises on those. Drive the
+    # real views so the normalisation in todos._local is what's tested.
+    from django.test import RequestFactory
+    from core.views.todos import _completed, todos_done
+    done = ActionItem.objects.create(
+        manager_id=m1.id, description="smoke done", status="completed",
+        completed_at=timezone.now(),
+    )
+    req = RequestFactory().get("/todos/done/")
+    req.user = type("U", (), {"is_authenticated": True})()
+    req.manager = m1
+    resp = todos_done.__wrapped__(req)  # past @login_required; manager set above
+    assert resp.status_code == 200, f"Done archive failed on PG: {resp.status_code}"
+    assert b"smoke done" in resp.content and b"Today" in resp.content, \
+        "Done archive did not group today's completion under Today on PG"
+    today = _completed(m1.id)
+    assert [t.pk for t in today] == [done.pk], "Done today missed a completion on PG"
+    assert today[0].completed_local.tzinfo is not None
+    assert not _completed(m2.id), "m2 sees m1's Done today — tenant leak"
+    done.delete()
     star.delete()
 
     _step("delegate promotion is atomic (forced-failure no-orphan)")
@@ -412,15 +447,27 @@ def _exercise_todo_soft_delete_and_delegate(m1, m2) -> None:
     assert ActionItem.objects.active_for_manager(m1.id).filter(pk=promo.pk).exists(), \
         "to-do vanished despite rolled-back promotion"
 
-    _step("delegate promotion happy path on real PG")
+    _step("delegate promotion happy path on real PG (claim-then-create)")
+    # Mirrors todos_delegate: compare-and-delete claims the to-do first,
+    # so a second concurrent promotion claims 0 rows and creates nothing.
     with transaction.atomic():
+        claimed, _ = (
+            ActionItem.objects.active_for_manager(m1.id)
+            .filter(pk=promo.pk, status="pending").delete()
+        )
+        assert claimed == 1, f"first claim should delete the to-do, got {claimed}"
         d = Delegation.objects.create(
             manager_id=m1.id, team_member=member, task=promo.description,
             autonomy_level="guided", check_in_date=promo.due_date,
             status="active", notes="Promoted from To Do",
             created_at=timezone.now(),
         )
-        promo.delete()
+    with transaction.atomic():
+        again, _ = (
+            ActionItem.objects.active_for_manager(m1.id)
+            .filter(pk=promo.pk, status="pending").delete()
+        )
+    assert again == 0, "second promotion re-claimed an already-promoted to-do"
     assert d.check_in_date == "2026-09-01"
     assert not ActionItem.objects.for_manager(m1.id).filter(pk=promo.pk).exists()
     assert not Delegation.objects.for_manager(m2.id).filter(pk=d.pk).exists(), \

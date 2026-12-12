@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Done — To Do — Manager Tool{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl">
+  <header class="mb-6">
+    <a href="{% url 'todos' %}" class="text-sm text-slate-600 hover:text-slate-900 underline">← To Do</a>
+    <h1 class="text-2xl font-semibold mt-1">Done</h1>
+    <p class="text-sm text-slate-500 mt-1">Every to-do you've completed, newest first ({{ total }}{% if q %} matching{% endif %}).</p>
+  </header>
+
+  <form method="get" class="mb-4 flex gap-2" role="search">
+    <label for="done-q" class="sr-only">Search done to-dos</label>
+    <input id="done-q" type="search" name="q" value="{{ q }}" placeholder="Search done to-dos"
+           class="flex-1 min-w-0 rounded border border-slate-300 px-3 py-2 text-sm">
+    <button type="submit" class="text-sm px-4 py-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">Search</button>
+    {% if q %}<a href="{% url 'todos-done' %}" class="self-center text-sm text-slate-600 underline">Clear</a>{% endif %}
+  </form>
+
+  {% for label, items in groups %}
+  <section class="mb-5" aria-labelledby="done-day-{{ forloop.counter }}">
+    <h2 id="done-day-{{ forloop.counter }}" class="text-sm font-semibold text-slate-700 mb-1.5">{{ label }}</h2>
+    <ul class="bg-white border border-slate-200 rounded-md divide-y divide-slate-100 text-sm">
+      {% for t in items %}
+      <li class="flex items-center gap-3 px-3 py-1">
+        <a href="{% url 'todos-edit' t.id %}" class="flex-1 min-w-0 break-words text-slate-700 hover:underline">{{ t.description }}</a>
+        <span class="text-xs text-slate-400 tabular-nums whitespace-nowrap">{% if t.completed_local %}{{ t.completed_local|date:"g:i a" }}{% endif %}</span>
+        <form method="post" action="{% url 'todos-uncomplete' t.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.get_full_path }}">
+          <button type="submit" aria-label="Reopen: {{ t.description }}"
+                  class="inline-flex items-center min-h-11 sm:min-h-8 px-2 rounded text-xs font-medium text-slate-600 hover:bg-slate-100">Reopen</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% empty %}
+  <p class="text-sm text-slate-500">{% if q %}No done to-dos match “{{ q }}”.{% else %}Nothing completed yet. Check off a to-do and it lands here.{% endif %}</p>
+  {% endfor %}
+
+  {% if page.has_other_pages %}
+  <nav class="flex justify-between text-sm mt-4" aria-label="Done pages">
+    {% if page.has_previous %}<a class="text-accent-700 hover:underline" href="?page={{ page.previous_page_number }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}">← Newer</a>{% else %}<span></span>{% endif %}
+    <span class="text-slate-500">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a class="text-accent-700 hover:underline" href="?page={{ page.next_page_number }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}">Older →</a>{% else %}<span></span>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}
